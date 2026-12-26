@@ -155,7 +155,7 @@ workflow 文件是 `.github/workflows/arch-mirror.yml`（name `Arch mirror`）�
   - `version`：要镜像的上游 Release 版本，**不带 `v`**；留空取上游 latest Release。必须是 `X.Y.Z` 形式。
   - `force_rebuild`：布尔值，默认 `false`；为 `true` 时同一 `pkgver` 的 `pkgrel` 加一，把 `v<version>` tag 移到新的打包提交，并覆盖同名 Release 资产。
 
-job 链是 `sync` → `prepare` → `build`（矩阵）→ `publish` → `aur`。`sync` 合并上游 `main` 并推送；冲突时打开或评论标题为 `[arch] 上游合并冲突` 的 issue（标签 `ready-for-human`）并让运行失败。默认只镜像上游最新 Release；显式 `version` 可创建旧版本 Release，但不会标为 latest，更新器也不依赖 latest。默认路径下源码包从合并提交构建，打包提交创建在 `main` 上；显式 `version` 从上游该 tag 的提交构建，打包提交创建在该提交上，`main` 不变。两种情况 Release tag 都指向打包提交。
+job 链是 `sync` → `prepare` → `build`（矩阵）→ `publish` → `aur`。`sync` 合并上游 `main` 并推送；`.github/workflows/` 与中英文 README 的冲突按 [ADR-0002](adr/0002-workflow-files-stay-with-the-fork.md) / [ADR-0003](adr/0003-readme-conflicts-auto-resolved.md) 自动解决（workflow 保留 fork 版本，README 取上游文本并追加 fork 的 `## Arch Linux` 章节），其余冲突时打开或评论标题为 `[arch] 上游合并冲突` 的 issue（标签 `ready-for-human`）并让运行失败。默认只镜像上游最新 Release；显式 `version` 可创建旧版本 Release，但不会标为 latest，更新器也不依赖 latest。默认路径下源码包从合并提交构建，打包提交创建在 `main` 上；显式 `version` 从上游该 tag 的提交构建，打包提交创建在该提交上，`main` 不变。两种情况 Release tag 都指向打包提交。
 
 流水线只用默认 `GITHUB_TOKEN`，不需要 PAT，也不需要自建签名密钥。
 

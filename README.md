@@ -43,8 +43,60 @@ VS Code and Cursor are built on Electron: each window is a web page, and every c
 
 ## Requirements
 
-- macOS 12 or later (Apple silicon or Intel, one download each), Windows 10 or later (x64), or Linux: Ubuntu 20.04 or later and other Debian-based distributions (x64 or arm64, a .deb each); or Arch Linux, where this fork packages `baocode` and `baocode-bin` (see [docs/arch-linux.md](docs/arch-linux.md)).
+- macOS 12 or later (Apple silicon or Intel, one download each), Windows 10 or later (x64), or Linux: Ubuntu 20.04 or later and other Debian-based distributions (x64 or arm64, a .deb each).
 - [Claude Code](https://github.com/anthropics/claude-code), installed.
+
+## Building from source
+
+BaoCode is a Flutter app (Dart SDK `^3.13.4`).
+
+```sh
+flutter pub get
+flutter run -d macos        # or: flutter run -d windows
+```
+
+To build what is released, into `build/installers/`:
+
+```sh
+dart run tool/build_macos.dart            # BaoCode-<version>-{arm64,x64}.dmg and BaoCode-<version>-mac-{arm64,x64}.zip
+dart run tool/build_windows.dart          # BaoCode-<version>-setup.exe (needs Inno Setup)
+flutter build linux --release && sh tool/package_linux_deb.sh   # BaoCode-<version>-linux-{amd64,arm64}.deb and .tar.gz, on Ubuntu
+dart run tool/build_remote_server.dart    # the SSH remote server, for Linux x64 and arm64
+```
+
+The full test suite is slow; run the tests for what you changed, for example `flutter test test/update`.
+
+Releases are built and published by CI when a `v*` tag is pushed; versions, signing and where releases go are in [docs/release.md](docs/release.md). More in [docs/](docs): [auto-update](docs/auto-update.md), [SSH remote](docs/ssh-remote.md), [Windows](docs/windows.md) (some are in Chinese).
+
+## Repository
+
+| Path | What it is |
+| --- | --- |
+| [lib/](lib) | The app |
+| [packages/bao_editor](packages/bao_editor) | Monaco, ported to Flutter: the editor, its highlighting, VS Code's themes and keybindings |
+| [packages/bao_xterm](packages/bao_xterm) | A Dart port of xterm.js |
+| [packages/bao_pty](packages/bao_pty) | Pseudo terminals for Dart: forkpty on macOS and Linux, ConPTY on Windows |
+| [packages/bao_remote](packages/bao_remote) | The remote host served over SSH |
+| [macos/](macos), [windows/](windows), [linux/](linux) | The native runners |
+| [tool/](tool) | Build, packaging and release scripts |
+| [site/](site) | The website, [baocode.dev](https://baocode.dev) |
+| [docs/](docs) | Design notes |
+
+## Feedback
+
+Issues and pull requests are welcome. Discuss a change in an issue before you write it; large pull requests, and pull requests for changes not discussed first, are not accepted. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+BaoCode is licensed under the [GNU General Public License v3.0](LICENSE)
+(GPL-3.0-only). The editor and terminal packages in [packages/](packages)
+(bao_editor, bao_xterm, bao_pty) are MIT. Third-party components keep their
+own licenses, found next to them in the source tree.
+
+BaoCode is an independent project, not affiliated with or endorsed by
+Anthropic.
+
+<img width="720" height="1094" alt="image" src="https://github.com/user-attachments/assets/317028c7-4baa-4009-9ca4-6a900ba200a8" />
 
 ## Arch Linux
 
@@ -81,56 +133,3 @@ makepkg -si
 The proxy must reach GitHub and the Flutter and Rust download hosts.
 
 On Linux, the source package `baocode` updates in-app from this fork's GitHub Releases and installs with `pkexec pacman -U --noconfirm`; `BAOCODE_UPDATE_URL` overrides the update source. `baocode-bin` carries upstream's prebuilt binary, so update it with pacman/AUR instead. Packaging, updates, the trust model, `makepkg` proxies, and maintainer operations are in [docs/arch-linux.md](docs/arch-linux.md).
-
-## Building from source
-
-BaoCode is a Flutter app (Dart SDK `^3.13.4`).
-
-```sh
-flutter pub get
-flutter run -d macos        # or: flutter run -d windows
-```
-
-To build what is released, into `build/installers/`:
-
-```sh
-dart run tool/build_macos.dart            # BaoCode-<version>-{arm64,x64}.dmg and BaoCode-<version>-mac-{arm64,x64}.zip
-dart run tool/build_windows.dart          # BaoCode-<version>-setup.exe (needs Inno Setup)
-flutter build linux --release && sh tool/package_linux_deb.sh   # BaoCode-<version>-linux-{amd64,arm64}.deb and .tar.gz, on Ubuntu
-dart run tool/build_remote_server.dart    # the SSH remote server, for Linux x64 and arm64
-```
-
-The full test suite is slow; run the tests for what you changed, for example `flutter test test/update`.
-
-Releases are built and published by CI when a `v*` tag is pushed; versions, signing and where releases go are in [docs/release.md](docs/release.md). More in [docs/](docs): [auto-update](docs/auto-update.md), [Arch Linux](docs/arch-linux.md), [SSH remote](docs/ssh-remote.md), [Windows](docs/windows.md) (some are in Chinese).
-
-## Repository
-
-| Path | What it is |
-| --- | --- |
-| [lib/](lib) | The app |
-| [packages/bao_editor](packages/bao_editor) | Monaco, ported to Flutter: the editor, its highlighting, VS Code's themes and keybindings |
-| [packages/bao_xterm](packages/bao_xterm) | A Dart port of xterm.js |
-| [packages/bao_pty](packages/bao_pty) | Pseudo terminals for Dart: forkpty on macOS and Linux, ConPTY on Windows |
-| [packages/bao_remote](packages/bao_remote) | The remote host served over SSH |
-| [macos/](macos), [windows/](windows), [linux/](linux) | The native runners |
-| [tool/](tool) | Build, packaging and release scripts |
-| [site/](site) | The website, [baocode.dev](https://baocode.dev) |
-| [docs/](docs) | Design notes |
-
-## Feedback
-
-Issues and pull requests are welcome. Discuss a change in an issue before you write it; large pull requests, and pull requests for changes not discussed first, are not accepted. See [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## License
-
-BaoCode is licensed under the [GNU General Public License v3.0](LICENSE)
-(GPL-3.0-only). The editor and terminal packages in [packages/](packages)
-(bao_editor, bao_xterm, bao_pty) are MIT. Third-party components keep their
-own licenses, found next to them in the source tree.
-
-BaoCode is an independent project, not affiliated with or endorsed by
-Anthropic.
-
-<img width="720" height="1094" alt="image" src="https://github.com/user-attachments/assets/317028c7-4baa-4009-9ca4-6a900ba200a8" />
-

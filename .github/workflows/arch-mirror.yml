@@ -105,22 +105,51 @@ jobs:
             git checkout -B main origin/main
             if ! git merge --no-ff -m "Merge upstream main" refs/remotes/upstream/main; then
               conflicts=$(git diff --name-only --diff-filter=U || true)
-              # A GitHub App installation token (GITHUB_TOKEN) needs the
-              # `workflows` permission to create or update files under
-              # .github/workflows/, and no workflow `permissions:` key can
-              # grant it (ADR-0002). Conflicts confined to that directory
-              # are resolved by keeping the fork's files below, not reported
-              # as a merge failure that needs a human.
-              only_workflows=true
+              # Conflicts confined to files the fork owns are resolved here:
+              # - .github/workflows/ keeps the fork's files: a GitHub App
+              #   installation token (GITHUB_TOKEN) needs the `workflows`
+              #   permission to create or update them, and no workflow
+              #   `permissions:` key can grant it (ADR-0002);
+              # - README.md and README_CN.md take upstream's text with the
+              #   fork's Arch Linux section appended: upstream rewrites its
+              #   READMEs, and the fork only appends that one section at the
+              #   end of each (ADR-0003).
+              # Other conflicts are reported as merge failures that need a human.
+              resolvable=true
               if [[ -z $conflicts ]]; then
-                only_workflows=false
+                resolvable=false
               fi
               while IFS= read -r file; do
-                [[ $file == .github/workflows/* ]] || only_workflows=false
+                case $file in
+                  .github/workflows/*|README.md|README_CN.md) ;;
+                  *) resolvable=false ;;
+                esac
               done <<< "$conflicts"
 
-              if [[ $only_workflows == true ]]; then
-                git restore --source=origin/main --staged --worktree -- .github/workflows
+              if [[ $resolvable == true ]]; then
+                if [[ -n $(git diff --name-only --diff-filter=U -- .github/workflows) ]]; then
+                  git restore --source=origin/main --staged --worktree -- .github/workflows
+                fi
+                readme_conflict=false
+                for readme in README.md README_CN.md; do
+                  if [[ -n $(git diff --name-only --diff-filter=U -- "$readme") ]]; then
+                    readme_conflict=true
+                  fi
+                done
+                if [[ $readme_conflict == true ]]; then
+                  for readme in README.md README_CN.md; do
+                    # Upstream's README, then the fork's Arch Linux section
+                    # (the `## Arch Linux` heading to the end of main's copy).
+                    git show "refs/remotes/upstream/main:$readme" > "$readme"
+                    section=$(git show "origin/main:$readme" | awk '/^## Arch Linux$/{found=1} found')
+                    if [[ -n $section ]]; then
+                      printf '\n%s\n' "$section" >> "$readme"
+                    else
+                      echo "::warning::$readme on main had no '## Arch Linux' section to keep"
+                    fi
+                    git add "$readme"
+                  done
+                fi
                 git commit --no-edit
               else
                 git merge --abort || true
