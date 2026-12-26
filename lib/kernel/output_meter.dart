@@ -74,6 +74,22 @@ class OutputMeter {
   /// The speed as last sampled; none before [warmUp].
   double? _speed;
 
+  /// Active writing clock and non-burst tokens across *all* streamed deltas
+  /// (including thoughts), for live rolling estimated speed when untimed
+  /// deltas (e.g. extended thinking) stream for longer than [_estimateWarmUp]
+  /// or before [_speed] is sampled.
+  DateTime? _turnStartedAt;
+  Duration _anyWritten = Duration.zero;
+  DateTime? _anyFirst;
+  DateTime? _anyLast;
+  double _anySampled = 0;
+  final List<(Duration, double)> _anySamples = [];
+  double? _anySpeed;
+  bool _streamingUntimed = false;
+
+  /// Minimum active streaming span before estimating from active pace.
+  static const _estimateWarmUp = Duration(milliseconds: 300);
+
   /// The guess's correction: counted over guessed, within reason.
   double get _ratio => _guessedTimed < 50
       ? 1
@@ -88,6 +104,13 @@ class OutputMeter {
     _counted = 0;
     _countedTimed = _guessedTimed = 0;
     _speed = null;
+    _turnStartedAt = _clock();
+    _anyWritten = Duration.zero;
+    _anyFirst = _anyLast = null;
+    _anySampled = 0;
+    _anySamples.clear();
+    _anySpeed = null;
+    _streamingUntimed = false;
   }
 
   /// A message begins (any it did not end gave way).
@@ -96,6 +119,7 @@ class OutputMeter {
   /// A block of text or a tool call begins: the message writes from here,
   /// whenever its deltas come.
   void startBlock() {
+    _streamingUntimed = false;
     if (_first != null) return;
     _first = _last = _clock();
     _sample(_written);
@@ -106,6 +130,11 @@ class OutputMeter {
       _written += last.difference(first);
     }
     _first = _last = null;
+    if ((_anyFirst, _anyLast) case (final first?, final last?)) {
+      _anyWritten += last.difference(first);
+    }
+    _anyFirst = _anyLast = null;
+    _streamingUntimed = false;
     _guessed = _timed = 0;
   }
 
@@ -114,9 +143,31 @@ class OutputMeter {
   void streamed(String text, {bool timed = true}) {
     final tokens = estimateTokens(text);
     _guessed += tokens;
-    if (!timed || tokens == 0) return;
-    _timed += tokens;
+    if (tokens == 0) return;
     final now = _clock();
+    final anyFirst = _anyFirst ??= now;
+    _anyLast = now;
+    final anyAt = _anyWritten + now.difference(anyFirst);
+    if (now.difference(anyFirst) >= _burst) _anySampled += tokens;
+    _sampleInto(_anySamples, anyAt, _anySampled);
+    while (_anySamples.length > 1 && anyAt - _anySamples[1].$1 >= window) {
+      _anySamples.removeAt(0);
+    }
+    final (anyFrom, anyBefore) = _anySamples.first;
+    final (anyTo, anyAfter) = _anySamples.last;
+    final anySpan = anyTo - anyFrom;
+    final anyDelta = anyAfter - anyBefore;
+    if (anySpan >= _estimateWarmUp && anyDelta >= 10) {
+      _anySpeed = anyDelta * _ratio / _seconds(anySpan);
+    }
+    if (!timed) {
+      if (_first == null && now.difference(anyFirst) >= _estimateWarmUp) {
+        _streamingUntimed = true;
+      }
+      return;
+    }
+    _streamingUntimed = false;
+    _timed += tokens;
     final first = _first ??= now;
     _last = now;
     final at = _written + now.difference(first);
@@ -134,11 +185,17 @@ class OutputMeter {
   }
 
   /// The tokens timed by [at], on the clock that runs while it writes.
-  void _sample(Duration at) {
-    if (_samples.lastOrNull case (final last, _) when last == at) {
-      _samples.last = (at, _sampled);
+  void _sample(Duration at) => _sampleInto(_samples, at, _sampled);
+
+  static void _sampleInto(
+    List<(Duration, double)> samples,
+    Duration at,
+    double total,
+  ) {
+    if (samples.lastOrNull case (final last, _) when last == at) {
+      samples.last = (at, total);
     } else {
-      _samples.add((at, _sampled));
+      samples.add((at, total));
     }
   }
 
@@ -156,12 +213,43 @@ class OutputMeter {
     _startMessage();
   }
 
+  /// Fallback estimated speed (tok/s) when [_speed] has not been sampled yet
+  /// (e.g. while only thoughts or short bursts have arrived): prefers the
+  /// rolling active streaming pace excluding tool waits once >= 300 ms, else
+  /// falls back to total tokens over turn elapsed time once >= 1 s.
+  double? get estimatedSpeed {
+    if (_speed != null) return null;
+    if (_anySpeed case final rolling?) return rolling;
+    final total = _counted + (_guessed * _ratio).round();
+    if (total < 10) return null;
+    var active = _anyWritten;
+    if ((_anyFirst, _anyLast) case (final first?, final last?)) {
+      active += last.difference(first);
+    }
+    if (active >= _estimateWarmUp && _anySampled >= 10) {
+      return _anySampled * _ratio / _seconds(active);
+    }
+    if (_turnStartedAt case final started?) {
+      final elapsed = _clock().difference(started);
+      if (elapsed >= warmUp) return total / _seconds(elapsed);
+    }
+    return null;
+  }
+
   /// What is written so far, and how fast, as last sampled: between its
-  /// messages too.
-  TurnOutput get output => TurnOutput(
-    tokens: _counted + (_guessed * _ratio).round(),
-    tokensPerSecond: _speed,
-  );
+  /// messages too. While untimed deltas (such as sustained extended thinking)
+  /// are actively streaming before any timed block in the current message,
+  /// surfaces the live rolling estimate instead of freezing on a previous
+  /// message's exact speed.
+  TurnOutput get output {
+    final liveUntimed = _streamingUntimed ? _anySpeed : null;
+    return TurnOutput(
+      tokens: _counted + (_guessed * _ratio).round(),
+      tokensPerSecond: liveUntimed != null ? null : _speed,
+      estimatedTokensPerSecond:
+          liveUntimed ?? (_speed == null ? estimatedSpeed : null),
+    );
+  }
 
   /// The tokens timed over all the time written, the turn so far; null
   /// before [warmUp] of it.

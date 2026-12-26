@@ -1643,6 +1643,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'changes': 'Checked the changes of',
       'list': 'Listed the conversations',
       'models': 'Checked the models',
+      'merge': 'Merged',
       'other': 'Coordinated',
     });
     return '$_temp0';
@@ -1659,6 +1660,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'changes': 'Checking the changes of',
       'list': 'Listing the conversations',
       'models': 'Checking the models',
+      'merge': 'Merging',
       'other': 'Coordinating',
     });
     return '$_temp0';
@@ -1832,6 +1834,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get agentImageUntitled => 'Image';
 
   @override
+  String get welcomeDemoTitle => 'Demo: a rate limiter, compared and rewritten';
+
+  @override
+  String get welcomeDemoNoModel =>
+      'This is a demo. To start a real conversation, set up a model of your own.';
+
+  @override
   String get chatTitleSummarize => 'Summarize into a new title';
 
   @override
@@ -1845,6 +1854,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sidebarGroupingProject => 'Project';
+
+  @override
+  String get sidebarFolderTree => 'Folder tree';
 
   @override
   String get sidebarGroupingDate => 'Date';
@@ -1963,6 +1975,42 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sidebarExpandAll => 'Expand All';
 
   @override
+  String get sidebarAttentionTitle => 'Priority';
+
+  @override
+  String get sidebarAttentionNeedsYou => 'Needs attention';
+
+  @override
+  String get sidebarAttentionRecentCompleted => 'Recently completed';
+
+  @override
+  String get sidebarAttentionMarkAllRead => 'Mark all read';
+
+  @override
+  String get sidebarAttentionEmpty => 'No conversations need attention';
+
+  @override
+  String get sidebarAttentionApproval => 'Needs approval';
+
+  @override
+  String get sidebarAttentionQuestion => 'Needs answer';
+
+  @override
+  String get sidebarAttentionPlan => 'Plan ready';
+
+  @override
+  String get sidebarAttentionNewReply => 'New reply';
+
+  @override
+  String get sidebarAttentionSearchPlaceholder => 'Search conversations…';
+
+  @override
+  String get sidebarAttentionFilterAll => 'All';
+
+  @override
+  String get sidebarAttentionNoMatch => 'No matching conversations';
+
+  @override
   String get sidebarNoMatchingAgents => 'No matching agents';
 
   @override
@@ -1974,33 +2022,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String sidebarArchivedCount(int count) {
     return 'Archived · $count';
-  }
-
-  @override
-  String get sidebarDeleteAgentTitle => 'Delete agent?';
-
-  @override
-  String sidebarDeleteAgentMessage(String title) {
-    return '“$title” and its conversation will be removed.';
-  }
-
-  @override
-  String get sidebarDeleteAgentsTitle => 'Delete agents?';
-
-  @override
-  String sidebarDeleteAgentsMessage(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: 'The $count agents and their conversations will be deleted',
-      one: 'The agent and its conversation will be deleted',
-    );
-    return '$_temp0, from their kernels too. This cannot be undone.';
-  }
-
-  @override
-  String sidebarDeleteAgentMessageKernel(String title, String kernel) {
-    return '“$title” and its conversation will be deleted, from $kernel too. This cannot be undone.';
   }
 
   @override
@@ -2074,7 +2095,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String sidebarDeleteCount(int count) {
-    return 'Delete $count Agents…';
+    return 'Delete $count Agents';
   }
 
   @override
@@ -2092,17 +2113,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sidebarDetachAside => 'Detach from Conversation';
 
   @override
-  String sidebarDeleteAsidesToo(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: 'Its $count /btw conversations are deleted with it.',
-      one: 'Its /btw conversation is deleted with it.',
-    );
-    return '$_temp0';
-  }
-
-  @override
   String get btwCommandDetail =>
       'Ask in a conversation of its own, beside this one';
 
@@ -2114,15 +2124,15 @@ class AppLocalizationsEn extends AppLocalizations {
       'This conversation can\'t be forked: it needs a message first, and its agent has to support forking.';
 
   @override
-  String get sidebarFoldAsides => 'Hide /btw Conversations';
+  String get sidebarFoldAsides => 'Hide Sub-conversations';
 
   @override
   String sidebarUnfoldAsides(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: 'Show its $count /btw conversations',
-      one: 'Show its /btw conversation',
+      other: 'Show its $count sub-conversations',
+      one: 'Show its sub-conversation',
     );
     return '$_temp0';
   }
@@ -2153,25 +2163,36 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sidebarUnarchiveAll => 'Unarchive All';
 
   @override
-  String get sidebarDeleteArchived => 'Delete All Archived…';
-
-  @override
-  String get sidebarDeleteArchivedTitle => 'Delete archived agents?';
-
-  @override
-  String sidebarDeleteArchivedMessage(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other:
-          'The $count archived agents and their conversations will be deleted',
-      one: 'The archived agent and its conversation will be deleted',
-    );
-    return '$_temp0, from their kernels too. This cannot be undone.';
-  }
+  String get sidebarDeleteArchived => 'Delete All Archived';
 
   @override
   String get sidebarRemoveFromList => 'Remove from List';
+
+  @override
+  String sidebarAgentDeleted(String title) {
+    return 'Deleted “$title”';
+  }
+
+  @override
+  String sidebarAgentsDeleted(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Deleted $count agents',
+      one: 'Deleted 1 agent',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String sidebarProjectRemoved(String name) {
+    return 'Removed “$name” from the list';
+  }
+
+  @override
+  String sidebarWorkspaceDeleted(String name) {
+    return 'Deleted workspace “$name”';
+  }
 
   @override
   String get sidebarDropToPin => 'Drop here to pin';
@@ -2226,6 +2247,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get iconPickerUploaded => 'Uploaded';
+
+  @override
+  String get iconPickerFoundInProject => 'Found in this project';
 
   @override
   String get iconPickerDeleteFromLibrary => 'Delete from Library';
@@ -2452,6 +2476,24 @@ class AppLocalizationsEn extends AppLocalizations {
   String get toolEdited => 'Edited';
 
   @override
+  String get toolEditFailed => 'Edit failed';
+
+  @override
+  String get toolEditDenied => 'Edit denied';
+
+  @override
+  String get toolWriting => 'Writing';
+
+  @override
+  String get toolWrote => 'Wrote';
+
+  @override
+  String get toolWriteFailed => 'Write failed';
+
+  @override
+  String get toolWriteDenied => 'Write denied';
+
+  @override
   String get toolRunning => 'Running';
 
   @override
@@ -2479,6 +2521,12 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get todoAllDone => 'All done';
+
+  @override
+  String get todoBoardExpand => 'Show the plan';
+
+  @override
+  String get todoBoardCollapse => 'Hide the plan';
 
   @override
   String get todoNone => 'List empty';
@@ -2559,6 +2607,212 @@ class AppLocalizationsEn extends AppLocalizations {
   String get toolProposedGoal => 'Proposed a goal';
 
   @override
+  String get toolReadingOutput => 'Reading output';
+
+  @override
+  String get toolReadOutput => 'Read output';
+
+  @override
+  String get toolStopping => 'Stopping';
+
+  @override
+  String get toolStopped => 'Stopped';
+
+  @override
+  String get toolListingTasks => 'Listing background tasks';
+
+  @override
+  String get toolListedTasks => 'Listed background tasks';
+
+  @override
+  String get toolSendingTaskInput => 'Sending input to task';
+
+  @override
+  String get toolSentTaskInput => 'Sent input to task';
+
+  @override
+  String get toolManagingTask => 'Managing task';
+
+  @override
+  String get toolManagedTask => 'Managed task';
+
+  @override
+  String get toolSchedulingCron => 'Scheduling cron';
+
+  @override
+  String get toolScheduledCron => 'Scheduled cron';
+
+  @override
+  String get toolSettingTimer => 'Setting timer';
+
+  @override
+  String get toolSetTimer => 'Set timer';
+
+  @override
+  String get toolScheduling => 'Scheduling';
+
+  @override
+  String get toolScheduled => 'Scheduled';
+
+  @override
+  String get toolScheduleDaemon => 'daemon';
+
+  @override
+  String get toolListingSubagents => 'Listing subagents';
+
+  @override
+  String get toolListedSubagents => 'Listed subagents';
+
+  @override
+  String get toolStoppingSubagent => 'Stopping subagent';
+
+  @override
+  String get toolStoppedSubagent => 'Stopped subagent';
+
+  @override
+  String get toolStoppingAllSubagents => 'Stopping all subagents';
+
+  @override
+  String get toolStoppedAllSubagents => 'Stopped all subagents';
+
+  @override
+  String get toolManagingSubagents => 'Managing subagents';
+
+  @override
+  String get toolManagedSubagents => 'Managed subagents';
+
+  @override
+  String toolSubagentCount(int count) {
+    return '$count subagents';
+  }
+
+  @override
+  String get toolDefiningSubagent => 'Defining subagent';
+
+  @override
+  String get toolDefinedSubagent => 'Defined subagent';
+
+  @override
+  String get toolReadingMcpResource => 'Reading MCP resource';
+
+  @override
+  String get toolReadMcpResource => 'Read MCP resource';
+
+  @override
+  String get toolListingMcpResources => 'Listing MCP resources';
+
+  @override
+  String get toolListedMcpResources => 'Listed MCP resources';
+
+  @override
+  String get toolAccessingMcpResource => 'Accessing MCP resource';
+
+  @override
+  String get toolAccessedMcpResource => 'Accessed MCP resource';
+
+  @override
+  String get toolCheckingSwarmStatus => 'Checking swarm status';
+
+  @override
+  String get toolCheckedSwarmStatus => 'Checked swarm status';
+
+  @override
+  String get toolAddingSwarmWorker => 'Adding swarm worker';
+
+  @override
+  String get toolAddedSwarmWorker => 'Added swarm worker';
+
+  @override
+  String get toolRemovingSwarmWorker => 'Removing swarm worker';
+
+  @override
+  String get toolRemovedSwarmWorker => 'Removed swarm worker';
+
+  @override
+  String get toolSwitchingWorkerModel => 'Switching worker model';
+
+  @override
+  String get toolSwitchedWorkerModel => 'Switched worker model';
+
+  @override
+  String get toolListingSwarmModels => 'Listing swarm models';
+
+  @override
+  String get toolListedSwarmModels => 'Listed swarm models';
+
+  @override
+  String get toolNamingSwarm => 'Naming swarm';
+
+  @override
+  String get toolNamedSwarm => 'Named swarm';
+
+  @override
+  String get toolUpdatingSwarmChannel => 'Updating swarm channel';
+
+  @override
+  String get toolUpdatedSwarmChannel => 'Updated swarm channel';
+
+  @override
+  String get toolRunningSwarm => 'Running swarm';
+
+  @override
+  String get toolSwarm => 'Swarm';
+
+  @override
+  String get toolReadingSwarmBoard => 'Reading swarm board';
+
+  @override
+  String get toolReadSwarmBoard => 'Read swarm board';
+
+  @override
+  String get toolWaitingSwarmBoard => 'Waiting on swarm board';
+
+  @override
+  String get toolWaitedSwarmBoard => 'Waited on swarm board';
+
+  @override
+  String get toolReadingBoard => 'Reading board';
+
+  @override
+  String get toolReadBoard => 'Read board';
+
+  @override
+  String get toolCheckingTeamStatus => 'Checking team status';
+
+  @override
+  String get toolCheckedTeamStatus => 'Checked team status';
+
+  @override
+  String get toolNamingBoard => 'Naming board';
+
+  @override
+  String get toolNamedBoard => 'Named board';
+
+  @override
+  String get toolPausingMember => 'Pausing';
+
+  @override
+  String get toolPausedMember => 'Paused';
+
+  @override
+  String get toolResumingMember => 'Resuming';
+
+  @override
+  String get toolResumedMember => 'Resumed';
+
+  @override
+  String get toolStoppingWorker => 'Stopping worker';
+
+  @override
+  String get toolStoppedWorker => 'Stopped worker';
+
+  @override
+  String get toolManagingTeam => 'Managing team';
+
+  @override
+  String get toolManagedTeam => 'Managed team';
+
+  @override
   String get goalAdopt => 'Set as goal';
 
   @override
@@ -2628,6 +2882,20 @@ class AppLocalizationsEn extends AppLocalizations {
   String pastedTextChip(int number) {
     return 'Pasted text #$number';
   }
+
+  @override
+  String quoteChip(int number) {
+    return 'Quote #$number';
+  }
+
+  @override
+  String get chatQuote => 'Quote';
+
+  @override
+  String get chatQuoteAside => 'By the Way';
+
+  @override
+  String get chatOpenLink => 'Open';
 
   @override
   String pastedTextGone(String path) {
@@ -2726,6 +2994,17 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String stepsMessaged(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'exchanged $count messages',
+      one: 'exchanged 1 message',
+    );
+    return '$_temp0';
+  }
+
+  @override
   String get stepsSeparator => ', ';
 
   @override
@@ -2737,7 +3016,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get turnCopy => 'Copy reply';
 
   @override
+  String get turnCopyAsImage => 'Copy as Image';
+
+  @override
   String get turnFork => 'Fork from here';
+
+  @override
+  String get turnRetry => 'Run this turn again';
 
   @override
   String get turnCopied => 'Copied';
@@ -2766,6 +3051,9 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get turnSpeedLiveHint =>
       'Output speed, sampled over the last 2 seconds';
+
+  @override
+  String get turnSpeedEstimatedHint => 'Estimated output speed';
 
   @override
   String get turnDurationHint => 'Time this turn took';
@@ -2881,7 +3169,31 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String noticeKernelSwitch(String from, String to) {
+    return 'Context moved losslessly from $from to $to';
+  }
+
+  @override
+  String noticeAccountSwitch(String target, String account) {
+    return '$target account switched to $account';
+  }
+
+  @override
+  String noticeAccountSwitchUnknown(String target) {
+    return '$target account switched';
+  }
+
+  @override
   String get activityPlanning => 'Planning next move';
+
+  @override
+  String get activityRetrying => 'Retrying request';
+
+  @override
+  String get activityRunningTool => 'Running tool';
+
+  @override
+  String get activityWaitingSubagent => 'Waiting for subagent';
 
   @override
   String get activityMusings =>
@@ -3017,8 +3329,8 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String stripRunningElapsed(int seconds) {
-    return 'Running · ${seconds}s';
+  String stripRunningElapsed(String elapsed) {
+    return 'Running · $elapsed';
   }
 
   @override
@@ -3059,6 +3371,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get stripKeepAll => 'Keep all';
+
+  @override
+  String get stripAlwaysAccept => 'Always accept';
 
   @override
   String get stripKeep => 'Keep';
@@ -3114,6 +3429,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get usageReservedForCompaction => 'Reserved for compaction';
+
+  @override
+  String get usageCompactContext => 'Compact context';
 
   @override
   String get usagePromptCache => 'Prompt cache';
@@ -3341,6 +3659,46 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String queuedAllHeld(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count on hold',
+      one: '1 on hold',
+    );
+    return '$_temp0 · won\'t auto-send';
+  }
+
+  @override
+  String queuedMixed(int active, int held) {
+    String _temp0 = intl.Intl.pluralLogic(
+      active,
+      locale: localeName,
+      other: '$active queued',
+      one: '1 queued',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      held,
+      locale: localeName,
+      other: '$held on hold',
+      one: '1 on hold',
+    );
+    return '$_temp0 · $_temp1';
+  }
+
+  @override
+  String get queuedHeldBadge => 'Hold';
+
+  @override
+  String get queuedHold => 'Hold (don\'t auto-send when done)';
+
+  @override
+  String get queuedUnhold => 'Resume auto-send';
+
+  @override
+  String get queuedSend => 'Send now';
+
+  @override
   String queuedImages(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
@@ -3361,8 +3719,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get queuedRemove => 'Remove from the queue';
 
   @override
-  String get replySuggestionHint =>
-      'Click to put it in the input, double-click to send it';
+  String replySuggestionHint(String key) {
+    return 'Click to put it in the input, double-click to send it, $key-click to pick more than one';
+  }
 
   @override
   String get stopConfirmMessage => 'Stop the agent?';
@@ -3380,6 +3739,48 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get stopConfirmStop => 'Stop';
+
+  @override
+  String get stopConfirmOrchestratorMessage =>
+      'Stop all running orchestrator members?';
+
+  @override
+  String stopConfirmOrchestratorDetail(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$count orchestrator members are still running. You can resume them later.',
+      one: '1 orchestrator member is still running. You can resume it later.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stopConfirmOrchestratorAndBackgroundDetail(
+    int orchestratorCount,
+    int backgroundCount,
+  ) {
+    String _temp0 = intl.Intl.pluralLogic(
+      orchestratorCount,
+      locale: localeName,
+      other: '$orchestratorCount orchestrator members',
+      one: '1 orchestrator member',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      backgroundCount,
+      locale: localeName,
+      other: '$backgroundCount background tasks',
+      one: '1 background task',
+    );
+    return '$_temp0 and $_temp1 will stop too.';
+  }
+
+  @override
+  String get stopConfirmOrchestratorStop => 'Stop All';
+
+  @override
+  String get composerStopOrchestrator => 'Stop all orchestrator members';
 
   @override
   String get tabClose => 'Close';
@@ -3811,7 +4212,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get generalSettingsPromptSuggestionsDescription =>
-      'After each turn, two or three things you might send next, over the composer: click one to put it in the input and edit it, double-click to send it as it is; Tab in an empty input takes the first. The agent writes them at the end of its reply, with no extra request. Applies from the next message.';
+      'After each turn, two to four things you might send next, over the composer: click one to put it in the input and edit it, double-click to send it as it is; click with ⌘ or Ctrl held to put in more than one, each on its own line; Tab in an empty input takes the first. The agent writes them at the end of its reply, with no extra request. Applies from the next message.';
 
   @override
   String generalSettingsCommitAttributionLabel(String name) {
@@ -3979,6 +4380,11 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String revealInFileManagerFailed(String name, String manager) {
+    return 'Unable to show \'$name\' in $manager.';
+  }
+
+  @override
   String get placeholderTryAgain => 'Try Again';
 
   @override
@@ -4029,6 +4435,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get themeSelectPlaceholder => 'Select Color Theme';
+
+  @override
+  String get themeObsidianIndigo => 'Obsidian Indigo (Beta)';
 
   @override
   String get dateNow => 'now';
@@ -4194,6 +4603,45 @@ class AppLocalizationsEn extends AppLocalizations {
   String get commonRefresh => 'Refresh';
 
   @override
+  String get scmRefreshCurrentRepository => 'Refresh Current Repository Status';
+
+  @override
+  String get scmRescanProjectRepositories => 'Rescan Project Repositories';
+
+  @override
+  String get scmRescanningProjectRepositories =>
+      'Scanning project repositories…';
+
+  @override
+  String get scmRescanProjectRepositoriesTooltip =>
+      'Find Git repositories in the open project folders and update the repository list.';
+
+  @override
+  String scmRescanRepositoriesFound(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Found $count new repositories.',
+      one: 'Found 1 new repository.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get scmRescanRepositoriesUpToDate => 'Repository list is up to date.';
+
+  @override
+  String get scmRescanRepositoriesUpdated => 'Repository list updated.';
+
+  @override
+  String get scmRescanRepositoriesNone => 'No Git repositories found.';
+
+  @override
+  String scmRescanRepositoriesFailed(String error) {
+    return 'Could not rescan project repositories: $error';
+  }
+
+  @override
   String get commonMoreActions => 'More Actions...';
 
   @override
@@ -4308,6 +4756,28 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get scmInitializeRepository => 'Initialize Repository';
+
+  @override
+  String get scmRefusedOwnership =>
+      'The folder currently open has a Git repository that Git refuses to read: its .git folder is owned by another user. This happens after reinstalling the system, switching accounts, or restoring from a backup. Git refuses such repositories for security (CVE-2022-24765).';
+
+  @override
+  String get scmMarkSafe => 'Mark Repository as Safe';
+
+  @override
+  String get scmMarkSafeConfirmTitle => 'Mark this repository as safe?';
+
+  @override
+  String get scmMarkSafeConfirmAction => 'Mark as Safe';
+
+  @override
+  String scmMarkSafeConfirmDetail(String path) {
+    return 'Git will add this exact folder to its safe.directory list:\n\n$path\n\nGit will then trust this repository\'s configuration and hooks. Only mark a folder you trust.';
+  }
+
+  @override
+  String get scmGitUnavailable =>
+      'Source Control needs Git, and Git could not be run.';
 
   @override
   String get scmChanges => 'Changes';
@@ -5070,6 +5540,15 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String langSourceReadFailed(String name) {
+    return 'Cannot read library source \'$name\'.';
+  }
+
+  @override
+  String get langSourceUnavailable =>
+      'No source or decompiled content is available.';
+
+  @override
   String get langNavigationUnavailable =>
       'No language server is available for code navigation in this file.';
 
@@ -5242,6 +5721,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get termStopAllTasks => 'Stop All Running Tasks';
+
+  @override
+  String get termStopTaskUnsupported =>
+      'Cannot stop directly; ask the agent to stop it';
 
   @override
   String get termRunInNewTerminal => 'Run in New Terminal';
@@ -5491,12 +5974,12 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String workspaceCovered(int count) {
+  String workspacePaneConversations(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: '$count conversations under this one',
-      one: '1 conversation under this one',
+      other: '$count conversations in this pane',
+      one: '1 conversation in this pane',
     );
     return '$_temp0';
   }
@@ -6181,6 +6664,57 @@ class AppLocalizationsEn extends AppLocalizations {
       'e.g. .git, node_modules, *.log';
 
   @override
+  String get explorerCompactFoldersSetting => 'Compact folders';
+
+  @override
+  String get explorerCompactFoldersSettingDescription =>
+      'Render folders in a compact form, combining single child folders into one row (e.g. java/com/example). (explorer.compactFolders)';
+
+  @override
+  String get gitAutoFetchSetting => 'Git auto-fetch';
+
+  @override
+  String get gitAutoFetchSettingDescription =>
+      'Periodically fetch the current branch\'s remote in the background so incoming commits appear without a manual Fetch. (git.autofetchInterval)';
+
+  @override
+  String get gitAutoFetchOff => 'Off';
+
+  @override
+  String gitAutoFetchMinutes(int minutes) {
+    String _temp0 = intl.Intl.pluralLogic(
+      minutes,
+      locale: localeName,
+      other: 'Every $minutes minutes',
+      one: 'Every 1 minute',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String gitAutoFetchSeconds(int seconds) {
+    return 'Every $seconds seconds';
+  }
+
+  @override
+  String get gitCommitMessagePromptSetting => 'Git commit message rules';
+
+  @override
+  String get gitCommitMessagePromptSettingDescription =>
+      'Custom rules for Generate Commit Message. Leave empty to use the built-in rules. (git.commitMessagePrompt)';
+
+  @override
+  String get gitCommitMessagePromptPlaceholder =>
+      'e.g. Write in Chinese using Conventional Commits with an emoji prefix (✨ feat:, 🐛 fix:), under 100 characters.';
+
+  @override
+  String get gitCommitMessagePromptReset => 'Reset';
+
+  @override
+  String get settingsGeneralKeywords =>
+      'git commit message prompt rules attribution window ide claude compact folders explorer';
+
+  @override
   String get claudePathSetting => 'Path';
 
   @override
@@ -6381,6 +6915,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get menuMore => 'More…';
+
+  @override
+  String get sidebarPlugins => 'Plugins';
 
   @override
   String get sidebarSearch => 'Search';
@@ -6668,6 +7205,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String modelsEnableProvider(String name) {
     return 'Offer $name in the model picker';
   }
+
+  @override
+  String get modelsDragToReorder => 'Drag to reorder';
 
   @override
   String get modelsFeaturedWhy => 'Why am I seeing this?';
@@ -7049,6 +7589,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get modelsProtocolAnthropic => 'Anthropic-compatible';
 
   @override
+  String get modelsProtocolGemini => 'Gemini-compatible';
+
+  @override
   String get modelsConnection => 'Connection';
 
   @override
@@ -7069,7 +7612,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get modelsProtocolDescription =>
-      'OpenAI\'s APIs go through the local proxy, which translates Claude Code\'s requests and the answers.';
+      'OpenAI and Gemini APIs go through the local proxy, which translates Claude Code\'s requests and the answers.';
 
   @override
   String get modelsBaseUrl => 'Base URL';
@@ -7081,6 +7624,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get modelsBaseUrlOpenAIHint =>
       'As the upstream documents it; without a version in its path (…/v1), /v1 is added.';
+
+  @override
+  String get modelsBaseUrlGeminiHint =>
+      'As the upstream documents it (usually ending in /v1beta); a bare host gets /v1beta.';
 
   @override
   String get modelsCustomUrls => 'Custom URLs';
@@ -7216,6 +7763,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get modelsTestModelFailed => 'Failed';
+
+  @override
+  String get modelsCopyTestError => 'Copy Error';
 
   @override
   String modelsTestFirstText(String seconds) {
@@ -7493,7 +8043,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get modelsEndpointDescription =>
-      'Which API this model\'s requests go to, at the upstream\'s base URL and with its key: on a relay that serves several, its Claude models at the Anthropic one and its GPT at Responses, say.';
+      'Which API this model\'s requests go to, at the upstream\'s base URL and with its key: on a relay that serves several, its Claude models at the Anthropic one, its GPT at Responses and its Gemini at Gemini-compatible, say.';
 
   @override
   String get modelsModelEndpointUrlDescription =>
@@ -7806,6 +8356,30 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get appearanceSettingsPreferredLightTheme => 'Preferred Light Theme';
+
+  @override
+  String get appearanceSettingsPreferredLightThemeDescription =>
+      'Used in Auto mode when your system is in light appearance.';
+
+  @override
+  String appearanceSettingsPreferredLightThemeLabel(String theme) {
+    return 'Preferred light theme: $theme';
+  }
+
+  @override
+  String get appearanceSettingsPreferredDarkTheme => 'Preferred Dark Theme';
+
+  @override
+  String get appearanceSettingsPreferredDarkThemeDescription =>
+      'Used in Auto mode when your system is in dark appearance.';
+
+  @override
+  String appearanceSettingsPreferredDarkThemeLabel(String theme) {
+    return 'Preferred dark theme: $theme';
+  }
+
+  @override
   String get appearanceSettingsChatWidth => 'Conversation Width';
 
   @override
@@ -7984,6 +8558,40 @@ class AppLocalizationsEn extends AppLocalizations {
       'Each agent in the sidebar ends with when it last did something. Off: only its hover tells it.';
 
   @override
+  String get appearanceSettingsMessageTimes => 'Message Times';
+
+  @override
+  String get appearanceSettingsMessageTimesDescription =>
+      'Show when each message and reply was sent, and date dividers across days. Hover or click a time for the full date and time.';
+
+  @override
+  String get appearanceSettingsReplyImageBranding => 'Reply Image Branding';
+
+  @override
+  String get appearanceSettingsReplyImageBrandingDescription =>
+      'Show the BaoCode mark in the bottom-right corner when copying a reply as an image.';
+
+  @override
+  String chatDateYearMonthDay(int year, String month, int day) {
+    String _temp0 = intl.Intl.selectLogic(month, {
+      '1': 'Jan $day, $year',
+      '2': 'Feb $day, $year',
+      '3': 'Mar $day, $year',
+      '4': 'Apr $day, $year',
+      '5': 'May $day, $year',
+      '6': 'Jun $day, $year',
+      '7': 'Jul $day, $year',
+      '8': 'Aug $day, $year',
+      '9': 'Sep $day, $year',
+      '10': 'Oct $day, $year',
+      '11': 'Nov $day, $year',
+      '12': 'Dec $day, $year',
+      'other': '$year-$month-$day',
+    });
+    return '$_temp0';
+  }
+
+  @override
   String get appearanceSettingsMinimapGlass => 'Glass Opacity';
 
   @override
@@ -8038,6 +8646,36 @@ class AppLocalizationsEn extends AppLocalizations {
   String get minimapSideRight => 'Right';
 
   @override
+  String get minimapMarkMessage => 'Mark for review';
+
+  @override
+  String get minimapUnmarkMessage => 'Unmark';
+
+  @override
+  String get appearanceSettingsMarkedMessageHue => 'Marked Message Colour';
+
+  @override
+  String get appearanceSettingsMarkedMessageHueDescription =>
+      'The colour of messages marked for review on the minimap, turned from the theme\'s accent hue: split complementary (150°) by default, complementary (180°), triadic (120°) or tetradic (90°).';
+
+  @override
+  String appearanceSettingsMarkedMessageHueLabel(String hue) {
+    return 'Marked message colour: $hue';
+  }
+
+  @override
+  String get markedMessageHueSplit => 'Split complementary (150°)';
+
+  @override
+  String get markedMessageHueComplementary => 'Complementary (180°)';
+
+  @override
+  String get markedMessageHueTriadic => 'Triadic (120°)';
+
+  @override
+  String get markedMessageHueTetradic => 'Tetradic (90°)';
+
+  @override
   String get appearanceSettingsCodeFont => 'Code Font';
 
   @override
@@ -8079,7 +8717,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get appearanceSettingsWordWrapDescription =>
-      'Wraps long lines at the editor\'s width, in every editor. An editor\'s context menu and the Command Palette (Toggle Word Wrap) switch it too. Files of more than 5,000 lines are not wrapped.';
+      'Wraps long lines at the editor\'s width, in every editor. An editor\'s context menu and the Command Palette (Toggle Word Wrap) switch it too.';
 
   @override
   String get appearanceSettingsCodeMinimap => 'Code Minimap';
@@ -9340,6 +9978,24 @@ class AppLocalizationsEn extends AppLocalizations {
       'No public address yet: check again once this computer is online, or forward the port to it if it is behind a router.';
 
   @override
+  String get mobilePortmap => 'Automatic Port Mapping';
+
+  @override
+  String get mobilePortmapDescription =>
+      'Ask the router to map a port over UPnP, NAT-PMP, or PCP. Turn off if you already configured static port forwarding.';
+
+  @override
+  String get mobilePublicAddress => 'Public Address or DDNS';
+
+  @override
+  String get mobilePublicAddressDescription =>
+      'Optional public IP or domain name (e.g. home.example.com or 203.0.113.7:47100). If the port is omitted, the direct port is used.';
+
+  @override
+  String get mobilePublicAddressInvalid =>
+      'Enter an IPv4, [IPv6], or domain name, with an optional port (1–65535).';
+
+  @override
   String get mobileStatusDirect => 'On, direct only';
 
   @override
@@ -9617,6 +10273,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get stashPolishing => 'Polishing…';
 
   @override
+  String get stashCancelPolish => 'Stop polishing';
+
+  @override
   String get stashPolishHint =>
       'Has AI make the selection clearer, in your words, without adding structure';
 
@@ -9627,6 +10286,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get composerPolishing => 'Enhancing…';
 
   @override
+  String get composerCancelPolish => 'Stop enhancing';
+
+  @override
   String get composerPolishHint =>
       'Enhance prompt: the auxiliary model makes the message a clearer, more specific prompt for the agent, filling in what you left vague; pictures, files, code and links stay as they are; Undo takes it back';
 
@@ -9634,6 +10296,22 @@ class AppLocalizationsEn extends AppLocalizations {
   String composerPolishFailed(String error) {
     return 'Could not enhance the prompt: $error';
   }
+
+  @override
+  String get generalSettingsComposerSendShortcut => 'Send message';
+
+  @override
+  String get generalSettingsComposerSendShortcutDescription =>
+      'Choose which key sends a message in the chat input.';
+
+  @override
+  String get generalSettingsComposerSendEnter => 'Enter';
+
+  @override
+  String get generalSettingsComposerSendCtrlEnter => 'Ctrl+Enter';
+
+  @override
+  String get generalSettingsComposerSendCmdEnter => '⌘Enter';
 
   @override
   String get generalSettingsComposerPolish => 'Enhance Prompt button';
@@ -10057,6 +10735,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get stashSortManual => 'Custom (drag to order)';
+
+  @override
+  String get stashGroupingDefault => 'Default';
 
   @override
   String get stashSortUpdated => 'Last edited';
@@ -10722,6 +11403,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get cmdModelWelcome => 'Set Up a Model...';
 
   @override
+  String get cmdWelcomeDemo => 'Show the Demo Conversation';
+
+  @override
   String get modelWelcomeTitle => 'Pick a Model to Start';
 
   @override
@@ -10792,7 +11476,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsSshKeywords =>
-      'ssh remote server host jump bastion key password core';
+      'ssh remote server host jump bastion key password core skills';
 
   @override
   String get sshSettingsDescription =>
@@ -10830,6 +11514,21 @@ class AppLocalizationsEn extends AppLocalizations {
       'The conversations and terminals running there end.';
 
   @override
+  String get sshCliAutoChannel => 'Auto-Update Channel';
+
+  @override
+  String get sshCliUpdates => 'CLI Updates';
+
+  @override
+  String get sshCliOnlyStable => 'Only Stable';
+
+  @override
+  String get sshCliAlwaysLatest => 'Always Latest';
+
+  @override
+  String get sshCliCurrent => 'Up to date';
+
+  @override
   String sshSettingsCore(String core) {
     return 'Core: $core';
   }
@@ -10847,7 +11546,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sshSettingsConfigHostsDescription =>
-      'Changed in that file; their core is Automatic.';
+      'Changed in that file; pick the core each runs here.';
 
   @override
   String get sshSettingsOpenConfig => 'Open File';
@@ -10990,6 +11689,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get remoteFailCancelled => 'Signing in was cancelled.';
+
+  @override
+  String get remoteFailSignInRequired =>
+      'Sign-in is required to reconnect (such as a verification code or password). Click Retry when ready.';
 
   @override
   String get remoteFailHostKey =>
@@ -11545,11 +12248,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get stashNewsMarked => 'Marked as unread';
 
   @override
-  String stashNewsOther(String news) {
-    return '$news (not about you)';
-  }
-
-  @override
   String stashNewsSidebar(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
@@ -11559,9 +12257,6 @@ class AppLocalizationsEn extends AppLocalizations {
     );
     return '$_temp0';
   }
-
-  @override
-  String get stashFilterAllNews => 'Any updates';
 
   @override
   String get stashMarkSeen => 'Mark as Read';
@@ -12194,6 +12889,11 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String gitLogBranchCount(int count) {
+    return '$count branches';
+  }
+
+  @override
   String gitLogLinesOf(String file, int start, int end) {
     return '$file: lines $start–$end';
   }
@@ -12293,6 +12993,12 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get gitBranchShowOnly => 'Show Only This in the Log';
+
+  @override
+  String get gitBranchAddToLog => 'Add to Log Filter';
+
+  @override
+  String get gitBranchRemoveFromLog => 'Remove from Log Filter';
 
   @override
   String get gitBranchDelete => 'Delete';
@@ -12867,43 +13573,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get gitCloneCommand => 'Clone Repository…';
 
   @override
-  String get gitReviewWithAi => 'Review Changes with AI';
-
-  @override
-  String get gitReviewStop => 'Stop the Review';
-
-  @override
-  String get gitReviewBeforeCommit => 'Review with AI Before Committing';
-
-  @override
-  String get gitReviewRunning => 'Reviewing the changes…';
-
-  @override
-  String get gitReviewClean => 'No problems found';
-
-  @override
-  String gitReviewFound(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count problems found',
-      one: '1 problem found',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String get gitReviewCommitAnyway => 'Commit Anyway';
-
-  @override
-  String get gitReviewCommitAndPushAnyway => 'Commit and Push Anyway';
-
-  @override
-  String gitReviewFailed(String error) {
-    return 'Could not review the changes: $error';
-  }
-
-  @override
   String get gitAskAiCommit => 'Ask AI About This Commit';
 
   @override
@@ -13047,7 +13716,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get ustatKeywords =>
-      'usage statistics tokens cache calls cost dashboard upstream model';
+      'usage statistics tokens cache calls cost dashboard upstream model raw content';
 
   @override
   String get ustatAll => 'All';
@@ -13191,6 +13860,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String ustatCacheDetail(String read, String written) {
     return '$read read · $written written';
   }
+
+  @override
+  String get ustatCacheUnreported => 'Not reported';
 
   @override
   String get ustatFirstToken => 'Time to first token';
@@ -13527,6 +14199,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String get autoResetCreditsToggle => 'Auto-Use Reset Credits';
 
   @override
+  String get modelsUseCreditsAfterFiveHours =>
+      'Use Extra Credits After Five-Hour Limit';
+
+  @override
+  String get modelsUseCreditsAfterFiveHoursDescription =>
+      'When the five-hour window is full and the account still has extra credits, keep selecting it locally unless the server blocks it or returns 429.';
+
+  @override
   String modelsResetCredits(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
@@ -13797,20 +14477,20 @@ class AppLocalizationsEn extends AppLocalizations {
       'Count Claude Code\'s requests beside the conversation (suggesting the next prompt, naming the conversation, summing up a web page) in the charts and totals. They are kept either way.';
 
   @override
-  String get ustatTrace => 'Debug capture';
+  String get ustatTrace => 'Raw content';
 
   @override
   String get ustatTraceDescription =>
-      'Also keep every request to a custom upstream whole: as Claude Code sent it, as it went to the upstream, the upstream\'s raw answer and what went back; of Claude Code\'s own models, only their answers. Keys are masked. Takes a lot of space: turn it off when done.';
+      'Keep the raw content of each request: for custom upstreams, the original request, what was sent upstream, the upstream\'s raw response, and what went back; for Claude Code\'s own models, only their answers. Keys are masked. Uses noticeable disk space; clear below or turn off anytime.';
 
   @override
-  String get ustatTraceTitle => 'Raw exchange';
+  String get ustatTraceTitle => 'Raw content';
 
   @override
   String get ustatTraceLoading => 'Reading…';
 
   @override
-  String get ustatTraceGone => 'The raw exchange was cleared.';
+  String get ustatTraceGone => 'The raw content was cleared.';
 
   @override
   String get ustatTraceNone =>
@@ -13869,15 +14549,15 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String ustatSpaceTraces(String size, int count) {
-    return '; raw exchanges $size ($count)';
+    return '; raw content $size ($count)';
   }
 
   @override
-  String get ustatClearTraces => 'Clear the raw exchanges only';
+  String get ustatClearTraces => 'Clear raw content only';
 
   @override
   String get ustatClearTracesDetail =>
-      'The calls stay; their raw requests and answers are deleted from this computer.';
+      'The calls stay; their raw content is deleted from this computer.';
 
   @override
   String get ustatColumnTotal => 'Total';
@@ -13986,6 +14666,11 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get ustatQuotaDetail =>
       'How much of the plan\'s limits Claude Code\'s own models took in this time, from the limits as they stood after each call.';
+
+  @override
+  String ustatNextResetAt(String value) {
+    return 'Next reset: $value';
+  }
 
   @override
   String get ustatQuotaFiveHour => '5-hour limit';
@@ -14132,6 +14817,16 @@ class AppLocalizationsEn extends AppLocalizations {
   String get remoteLocalAccessAskAgain => 'Ask Each Time';
 
   @override
+  String get remoteShareUserSkillsGroup => 'Skills';
+
+  @override
+  String get remoteShareUserSkills => 'Share Local User Skills';
+
+  @override
+  String get remoteShareUserSkillsDetail =>
+      'Project this computer’s user skills (~/.claude/skills) into a temporary directory for remote agents without changing files on the remote host. Remote skills with the same name take precedence.';
+
+  @override
   String get sidePanelPorts => 'Ports';
 
   @override
@@ -14262,6 +14957,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get generalSettingsRewindKeep => 'Keep the Changes';
+
+  @override
+  String get generalSettingsAutoKeepChanges => 'Always Accept File Changes';
+
+  @override
+  String get generalSettingsAutoKeepChangesDescription =>
+      'Accept the agent\'s file changes automatically without showing the pending changes bar or review actions. Editing an earlier message can still undo files.';
 
   @override
   String get settingsTransferTitle => 'Move to Another Computer';
@@ -14541,5 +15243,1131 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String remoteBrowserReplace(String name) {
     return '“$name” already exists. Replace it?';
+  }
+
+  @override
+  String get tailStart => 'Tail File (Follow Changes)';
+
+  @override
+  String get tailStop => 'Stop Tailing';
+
+  @override
+  String get tailSaveFirst => 'Save changes to start tailing';
+
+  @override
+  String get tailResume => 'Scroll to Bottom & Resume Tail';
+
+  @override
+  String get cmdToggleTail => 'Toggle Tail (Follow File)';
+
+  @override
+  String get tailReadOnlyHint =>
+      'Read-only while tailing (tail -f). Stop tailing to edit.';
+
+  @override
+  String get mobileRemoteScreen => 'Remote Screen & Control';
+
+  @override
+  String get mobileRemoteScreenDescription =>
+      'View and control this computer\'s screen from paired phones over an end-to-end encrypted channel.';
+
+  @override
+  String get mobileScreenAllowView => 'Allow Screen Viewing';
+
+  @override
+  String get mobileScreenAllowViewDescription =>
+      'Paired phones can view this computer\'s screen in real time. A status bar appears while viewing is active.';
+
+  @override
+  String get mobileScreenAllowControl => 'Allow Remote Mouse & Keyboard';
+
+  @override
+  String get mobileScreenAllowControlDescription =>
+      'Paired phones can move the cursor, click, scroll, and type on this computer.';
+
+  @override
+  String get mobileScreenPermissionScreen => 'Screen Recording Permission';
+
+  @override
+  String get mobileScreenPermissionScreenMissing =>
+      'Required by macOS to capture and stream your screen.';
+
+  @override
+  String get mobileScreenPermissionInput => 'Accessibility Permission';
+
+  @override
+  String get mobileScreenPermissionInputMissing =>
+      'Required by macOS to control the mouse and keyboard remotely.';
+
+  @override
+  String get mobileScreenPermissionGranted => 'Granted';
+
+  @override
+  String get mobileScreenVirtualDisplay => 'Headless Virtual Display';
+
+  @override
+  String get mobileScreenVirtualDisplayDescription =>
+      'Automatically enables a virtual monitor when this Windows PC has no physical display connected, and disables it once remote viewing ends.';
+
+  @override
+  String get mobileScreenVirtualDisplayInstall => 'Install';
+
+  @override
+  String get mobileScreenVirtualDisplayInstalling => 'Installing...';
+
+  @override
+  String get mobileScreenVirtualDisplayRepair => 'Reinstall Service';
+
+  @override
+  String get mobileScreenVirtualDisplayUninstall => 'Uninstall';
+
+  @override
+  String get mobileScreenVirtualDisplayUninstalling => 'Uninstalling...';
+
+  @override
+  String get mobileScreenVirtualDisplayActive => 'Active';
+
+  @override
+  String get mobileScreenVirtualDisplayStandby => 'Standby';
+
+  @override
+  String mobileScreenVirtualDisplayError(String error) {
+    return 'Virtual display action failed: $error';
+  }
+
+  @override
+  String get mobileScreenOpenSettings => 'Open System Settings';
+
+  @override
+  String get mobileScreenRefreshPermissions => 'Refresh Permissions';
+
+  @override
+  String mobileScreenBannerViewing(String device) {
+    return '$device is viewing your screen';
+  }
+
+  @override
+  String mobileScreenBannerViewingDisplay(String device, String display) {
+    return '$device is viewing $display';
+  }
+
+  @override
+  String mobileScreenBannerControlling(String device) {
+    return '$device is controlling this computer';
+  }
+
+  @override
+  String mobileScreenBannerControllingDisplay(String device, String display) {
+    return '$device is controlling $display';
+  }
+
+  @override
+  String get mobileScreenBannerStop => 'Stop';
+
+  @override
+  String get mobileScreenBannerStopTooltip => 'Stop remote screen session';
+
+  @override
+  String get mobileScreenDefaultDevice => 'Phone';
+
+  @override
+  String get remoteHostDialogTitle => 'Open Remote Project';
+
+  @override
+  String get remoteHostDialogSubtitle =>
+      'Choose a saved server or add a new SSH connection';
+
+  @override
+  String get remoteFileHostDialogTitle => 'Open Remote File';
+
+  @override
+  String get remoteFileHostDialogSubtitle =>
+      'Choose a host to browse its files';
+
+  @override
+  String get remoteHostSearchPlaceholder =>
+      'Filter hosts or enter user@host[:port]';
+
+  @override
+  String get remoteNoMatchingHosts => 'No matching hosts';
+
+  @override
+  String get remoteDirectConnectSubtitle => 'Connect directly via SSH';
+
+  @override
+  String get remoteClearSearch => 'Clear';
+
+  @override
+  String get terminalCopyOnSelectionSetting => 'Terminal: Copy on Selection';
+
+  @override
+  String get terminalCopyOnSelectionSettingDescription =>
+      'Copy text selected in the terminal to the clipboard automatically.';
+
+  @override
+  String get termCopyOnSelection => 'Copy on Selection';
+
+  @override
+  String get wbSelectEncoding => 'Select Encoding';
+
+  @override
+  String get cmdChangeEncoding => 'Change File Encoding';
+
+  @override
+  String get encodingSelectAction => 'Select Action';
+
+  @override
+  String get encodingReopenWith => 'Reopen with Encoding';
+
+  @override
+  String get encodingReopenWithDescription =>
+      'Reopen active file with a specific encoding';
+
+  @override
+  String get encodingSaveWith => 'Save with Encoding';
+
+  @override
+  String get encodingSaveWithDescription =>
+      'Save active file with a specific encoding';
+
+  @override
+  String get encodingSelectToReopen =>
+      'Select file encoding to reopen the file';
+
+  @override
+  String get encodingSelectToSave => 'Select file encoding to save the file';
+
+  @override
+  String get encodingAutoDetect => 'Auto Detect';
+
+  @override
+  String get encodingGuessed => 'Guessed from content';
+
+  @override
+  String get encodingDirtyReopenTitle => 'Reopen with Encoding';
+
+  @override
+  String get encodingDirtyReopenMessage =>
+      'This file has unsaved changes. Reopening with a different encoding will discard those changes.';
+
+  @override
+  String get encodingDiscardAndReopen => 'Discard & Reopen';
+
+  @override
+  String get generalSettingsFileEncoding => 'Default File Encoding';
+
+  @override
+  String get generalSettingsFileEncodingDescription =>
+      'Default character set encoding used when reading and writing files (files.encoding).';
+
+  @override
+  String generalSettingsFileEncodingLabel(String encoding) {
+    return 'Default File Encoding: $encoding';
+  }
+
+  @override
+  String get generalSettingsAutoGuessEncoding => 'Auto Guess Encoding';
+
+  @override
+  String get generalSettingsAutoGuessEncodingDescription =>
+      'Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).';
+
+  @override
+  String get claudeSettingsGuardTitle => 'Claude Code Settings Were Modified';
+
+  @override
+  String get claudeSettingsGuardLead =>
+      'External takeover or override entries were found in your Claude Code settings file. Modifying this file directly (or letting third-party tools take it over) can cause context size, model, or reasoning options to stop working.';
+
+  @override
+  String claudeSettingsGuardSourceNote(String source) {
+    return 'Likely written by $source. Manage upstreams in BaoCode\'s Settings → Models instead of modifying Claude Code\'s configuration file.';
+  }
+
+  @override
+  String get claudeSettingsGuardGuidance =>
+      'Avoid modifying Claude Code\'s configuration file directly. Add and switch custom upstreams in BaoCode\'s Settings → Models instead.';
+
+  @override
+  String get claudeSettingsGuardBackupNote =>
+      'Restoring defaults backs up the current file to settings.json.bak first and removes only the takeover and override entries above, keeping your plugins, permissions, hooks, and other settings intact.';
+
+  @override
+  String get claudeSettingsGuardKindGateway => 'Gateway & auth takeover';
+
+  @override
+  String get claudeSettingsGuardKindModel => 'Model & picker takeover';
+
+  @override
+  String get claudeSettingsGuardKindBehavior => 'Context & reasoning override';
+
+  @override
+  String get claudeSettingsGuardRestore => 'Restore Defaults';
+
+  @override
+  String get claudeSettingsGuardOpenModels => 'Open Model Settings';
+
+  @override
+  String get claudeSettingsGuardIgnore => 'Ignore';
+
+  @override
+  String claudeSettingsGuardRestoreFailed(String error) {
+    return 'Could not restore defaults: $error';
+  }
+
+  @override
+  String claudeSettingsGuardBanner(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$count external overrides found in ~/.claude/settings.json, which may interfere with model or context choices.',
+      one: '1 external override found in ~/.claude/settings.json, which may interfere with model or context choices.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get claudeSettingsGuardReview => 'Review & Restore';
+
+  @override
+  String get claudeSettingsGuardReviewEnv => 'View';
+
+  @override
+  String get claudeSettingsGuardEnvTitle =>
+      'System / shell environment variables';
+
+  @override
+  String get claudeSettingsGuardEnvNote =>
+      'The entries above come from your OS or shell environment (such as Windows user/system environment variables or shell profiles). BaoCode cannot remove them automatically—remove them manually and restart BaoCode.';
+
+  @override
+  String claudeSettingsGuardEnvBanner(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$count external overrides found in system/shell environment variables, which may interfere with Claude Code.',
+      one: '1 external override found in system/shell environment variables, which may interfere with Claude Code.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String claudeSettingsGuardBannerBoth(int fileCount, int envCount) {
+    return '$fileCount in ~/.claude/settings.json and $envCount in system environment variables may interfere with model or context choices.';
+  }
+
+  @override
+  String get remoteFilterConfig => 'Config';
+
+  @override
+  String remoteGitHostsCollapsed(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count Git hosts hidden',
+      one: '1 Git host hidden',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get remoteSourceConfig => 'From ~/.ssh/config';
+
+  @override
+  String get remoteSourceWsl => 'WSL Distribution';
+
+  @override
+  String get remoteConfigManagedHint =>
+      'Connection address and credentials are managed in ~/.ssh/config.';
+
+  @override
+  String get remoteWslHint =>
+      'Connects directly to this local WSL distribution without SSH credentials.';
+
+  @override
+  String get remoteOpenSshConfig => 'Open ~/.ssh/config';
+
+  @override
+  String get remoteDialogShortcutHint => '↑↓ Switch · ↵ Connect';
+
+  @override
+  String get modelPickerBuiltin => 'Built-in';
+
+  @override
+  String get modelPickerManagePlugins => 'Manage Plugins…';
+
+  @override
+  String get modelPickerDefaultModel => 'Default';
+
+  @override
+  String get modelPickerLoadingModels => 'Loading models…';
+
+  @override
+  String get modelPickerConfigurePlugin => 'Configure plugin…';
+
+  @override
+  String get pluginsInstallButton => 'Install plugin';
+
+  @override
+  String get pluginsUnsupported =>
+      'Plugins are only available on the desktop app.';
+
+  @override
+  String get pluginsSectionInstalled => 'Installed';
+
+  @override
+  String get pluginsSectionExtensions => 'Claude Code Extensions';
+
+  @override
+  String get pluginsSectionAvailable => 'Available';
+
+  @override
+  String get pluginsEmptyInstalled => 'No plugins installed yet.';
+
+  @override
+  String get pluginsEmptyDetailTitle => 'Select a plugin';
+
+  @override
+  String get pluginsEmptyDetailHint =>
+      'Pick a plugin from the list to inspect or configure it, or install one from GitHub, npm, or a local folder.';
+
+  @override
+  String get pluginsCatalogLoading => 'Loading available plugins…';
+
+  @override
+  String get pluginsCatalogEmpty => 'No plugins available right now.';
+
+  @override
+  String get pluginsNoMatches => 'No plugins match your search.';
+
+  @override
+  String get pluginsSourceOfficial => 'Official';
+
+  @override
+  String get pluginsSourceGitHub => 'GitHub';
+
+  @override
+  String get pluginsSourceNpm => 'npm';
+
+  @override
+  String get pluginsSourceLocalLink => 'Local link';
+
+  @override
+  String get pluginsSourceLocal => 'Local';
+
+  @override
+  String get pluginsCliReady => 'Ready';
+
+  @override
+  String get pluginsCliNotFound => 'CLI not found';
+
+  @override
+  String get pluginsCliSectionHeading => 'CLI Status & Setup';
+
+  @override
+  String get pluginsCliInstallLabel => 'Install command';
+
+  @override
+  String pluginsCliExecutable(String path) {
+    return 'Executable: $path';
+  }
+
+  @override
+  String get pluginsCliOpenHomepage => 'Open homepage';
+
+  @override
+  String get pluginsCliLoginHintLabel => 'Sign in';
+
+  @override
+  String get pluginsHealthReady => 'Healthy';
+
+  @override
+  String get pluginsHealthStarting => 'Starting';
+
+  @override
+  String get pluginsHealthIdle => 'Idle';
+
+  @override
+  String get pluginsHealthFailed => 'Error';
+
+  @override
+  String pluginsToggleSemantic(String name) {
+    return 'Enable $name';
+  }
+
+  @override
+  String get pluginsConfigHeading => 'Configuration';
+
+  @override
+  String get pluginsConfigSaved => 'Saved';
+
+  @override
+  String pluginsConfigInvalidNumber(String field) {
+    return '$field must be a valid number.';
+  }
+
+  @override
+  String get pluginsConfigSelectPlaceholder => 'Select…';
+
+  @override
+  String get pluginsSecretSavedPlaceholder => 'Saved — leave blank to keep';
+
+  @override
+  String get pluginsSecretClearedHint => 'Will be removed on save';
+
+  @override
+  String get pluginsSecretClear => 'Clear';
+
+  @override
+  String get pluginsActionCheckStatus => 'Check status';
+
+  @override
+  String get pluginsActionCheckingStatus => 'Checking status…';
+
+  @override
+  String get pluginsActionReload => 'Reload';
+
+  @override
+  String get pluginsActionReloading => 'Reloading…';
+
+  @override
+  String get pluginsActionUpdate => 'Update';
+
+  @override
+  String get pluginsActionUpdating => 'Updating…';
+
+  @override
+  String get pluginsActionLogs => 'Logs';
+
+  @override
+  String get pluginsActionUninstall => 'Uninstall';
+
+  @override
+  String get pluginsActionUninstalling => 'Uninstalling…';
+
+  @override
+  String get pluginsCopied => 'Copied';
+
+  @override
+  String get pluginsProtocolAcp => 'ACP';
+
+  @override
+  String get pluginsProtocolNative => 'Native';
+
+  @override
+  String get pluginsCapabilitiesHeading => 'Capabilities';
+
+  @override
+  String get pluginsInstall => 'Install';
+
+  @override
+  String get pluginsInstalling => 'Installing…';
+
+  @override
+  String get pluginsStageRuntime => 'Preparing runtime…';
+
+  @override
+  String get pluginsStageFetching => 'Downloading plugin…';
+
+  @override
+  String get pluginsStageExtracting => 'Extracting files…';
+
+  @override
+  String get pluginsStageDependencies => 'Installing dependencies…';
+
+  @override
+  String get pluginsStageInstalling => 'Finalizing installation…';
+
+  @override
+  String get pluginsStageDone => 'Done';
+
+  @override
+  String get pluginsRuntimeError => 'Plugin runtime could not be prepared.';
+
+  @override
+  String get pluginsErrorGeneric => 'Something went wrong. Please try again.';
+
+  @override
+  String get pluginsInstallDialogTitle => 'Install Plugin';
+
+  @override
+  String get pluginsInstallSourceLabel => 'Plugin source';
+
+  @override
+  String get pluginsInstallSourcePlaceholder =>
+      'github:owner/repo, npm:pkg, or /path/to/plugin';
+
+  @override
+  String get pluginsInstallSourceHint =>
+      'Supports GitHub URLs (including /tree/<ref>/<subdir>), github:owner/repo[/subdir][#ref], npm:package, and local folders.';
+
+  @override
+  String get pluginsInstallBrowseFolder => 'Choose folder…';
+
+  @override
+  String get pluginsConfigBrowseFile => 'Choose file…';
+
+  @override
+  String pluginsInstallSourceSummary(String source) {
+    return 'Source: $source';
+  }
+
+  @override
+  String get pluginsInstallLinkLocal => 'Link local folder (for development)';
+
+  @override
+  String get pluginsInstallUntrustedWarning =>
+      'This plugin will run on your computer with your current user permissions. Automatic install scripts are disabled. Only install plugins from sources you trust.';
+
+  @override
+  String get pluginsInstallTrustCheckbox => 'I trust this source';
+
+  @override
+  String get pluginsInstallTrustAndInstall => 'Trust & Install';
+
+  @override
+  String pluginsLogsTitle(String name) {
+    return '$name Logs';
+  }
+
+  @override
+  String get pluginsLogsEmpty =>
+      'No logs have been recorded for this plugin yet.';
+
+  @override
+  String pluginsUninstallTitle(String name) {
+    return 'Uninstall $name?';
+  }
+
+  @override
+  String pluginsUninstallBody(String name) {
+    return 'Removes $name and stops its running process if active.';
+  }
+
+  @override
+  String pluginsUninstallLinkedBody(String name) {
+    return 'Unlinks $name and stops its running process if active. Your source folder on disk will not be deleted.';
+  }
+
+  @override
+  String get pluginsUninstallDeleteData =>
+      'Also remove plugin data and saved settings';
+
+  @override
+  String get pluginsClose => 'Close Plugins';
+
+  @override
+  String get pluginsCreateWithChat => 'Build with Chat';
+
+  @override
+  String get pluginsCreatePrompt =>
+      'Help me build and connect a new BaoCode plugin for ';
+
+  @override
+  String get pluginsSearchPlaceholder => 'Search plugins…';
+
+  @override
+  String get pluginsRemoteOnlyNote =>
+      'Showing Claude Code extensions on this remote host. Agent plugins are managed on this computer.';
+
+  @override
+  String get pluginsEmptyWelcomeTitle => 'Extend BaoCode with plugins';
+
+  @override
+  String get pluginsEmptyWelcomeBody =>
+      'Pick a plugin from the list to inspect or install it, add one from GitHub, npm, or a local folder, or build your own in chat.';
+
+  @override
+  String get pluginsSignIn => 'Sign in';
+
+  @override
+  String get pluginsPromptConfirm => 'Confirm';
+
+  @override
+  String get pluginsPromptShowSecret => 'Show';
+
+  @override
+  String get pluginsPromptHideSecret => 'Hide';
+
+  @override
+  String get pluginsStatusHeading => 'Status';
+
+  @override
+  String get pluginsStatusLoading => 'Loading status…';
+
+  @override
+  String get pluginsStatusEmpty => 'No status reported yet.';
+
+  @override
+  String pluginsStatusUpdatedAt(String time) {
+    return 'Updated $time';
+  }
+
+  @override
+  String get pluginsQuotaEmpty => 'No usage data yet.';
+
+  @override
+  String pluginsQuotaRemaining(int percent) {
+    return '$percent% left';
+  }
+
+  @override
+  String pluginsQuotaResets(String time) {
+    return 'Resets $time';
+  }
+
+  @override
+  String get pluginsActionsHeading => 'Actions';
+
+  @override
+  String get pluginsActionRunning => 'Running…';
+
+  @override
+  String pluginsActionConfirmTitle(String action) {
+    return 'Confirm $action';
+  }
+
+  @override
+  String get pluginsActionCancelled => 'Action cancelled.';
+
+  @override
+  String get pluginsActionFailed => 'Action failed.';
+
+  @override
+  String get pluginsBundledHeading => 'Included';
+
+  @override
+  String get pluginsBundledSkills => 'Skills';
+
+  @override
+  String pluginsBundledMcpServers(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count MCP servers',
+      one: '1 MCP server',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get pluginsConfigOtherGroup => 'General';
+
+  @override
+  String get pluginsRemoteSupported => 'Remote';
+
+  @override
+  String get pluginsCapSwarm => 'Multi-agent swarm';
+
+  @override
+  String get pluginsCapSubagents => 'Subagents';
+
+  @override
+  String get pluginsCapQuota => 'Quota';
+
+  @override
+  String get pluginsCapAccounts => 'Multi-account';
+
+  @override
+  String get pluginsAccountUse => 'Use';
+
+  @override
+  String get pluginsAccountActive => 'Active';
+
+  @override
+  String get pluginsAccountRenameTitle => 'Rename account';
+
+  @override
+  String get pluginsAccountRenamePlaceholder => 'Account label';
+
+  @override
+  String get pluginsAccountMoveUp => 'Move up';
+
+  @override
+  String get pluginsAccountMoveDown => 'Move down';
+
+  @override
+  String pluginsAccountRemoveConfirm(String label) {
+    return 'Remove account \"$label\"? Its stored credentials in BaoCode will be deleted.';
+  }
+
+  @override
+  String get pluginsCapAuxiliary => 'Auxiliary prompts';
+
+  @override
+  String get pluginsCapRemote => 'Remote hosts';
+
+  @override
+  String get pluginsCapAuth => 'Authentication';
+
+  @override
+  String get pluginsCapActions => 'Actions';
+
+  @override
+  String get pluginsCapStatusPanel => 'Status panel';
+
+  @override
+  String get pluginsCapSkills => 'Included skills';
+
+  @override
+  String get pluginsCapMcpServers => 'Included MCP servers';
+
+  @override
+  String get pluginsCapClaudeStream => 'Stream passthrough';
+
+  @override
+  String get pluginsCapModel => 'Models';
+
+  @override
+  String get pluginsCapMode => 'Modes';
+
+  @override
+  String get pluginsCapPermission => 'Permissions';
+
+  @override
+  String get pluginsCapEffort => 'Reasoning effort';
+
+  @override
+  String get pluginsCapContextSize => 'Context size';
+
+  @override
+  String get pluginsCapFast => 'Fast mode';
+
+  @override
+  String get pluginsCapCommands => 'Slash commands';
+
+  @override
+  String get pluginsCapSuggestFiles => 'File mentions';
+
+  @override
+  String get pluginsCapContext => 'Context usage';
+
+  @override
+  String get pluginsCapUsage => 'Usage';
+
+  @override
+  String get pluginsCapUsageLimit => 'Usage limits';
+
+  @override
+  String get pluginsCapBackgroundTasks => 'Background tasks';
+
+  @override
+  String get pluginsCapQueue => 'Message queue';
+
+  @override
+  String get pluginsCapRevertChanges => 'Revert changes';
+
+  @override
+  String get pluginsCapWatchEdits => 'File edits';
+
+  @override
+  String get pluginsCapRewind => 'Rewind';
+
+  @override
+  String get pluginsCapFork => 'Fork session';
+
+  @override
+  String get pluginsCapRename => 'Rename session';
+
+  @override
+  String get pluginsCapImages => 'Images';
+
+  @override
+  String get pluginsCapLoadHistory => 'Session history';
+
+  @override
+  String get pluginsCapMcp => 'MCP servers';
+
+  @override
+  String get pluginsCapConfirmModelSwitch => 'Model switch prompt';
+
+  @override
+  String get pluginsCapModelFallback => 'Model fallback';
+
+  @override
+  String get pluginsCapStartPlans => 'Plan mode';
+
+  @override
+  String get pluginsCapCatalog => 'Sessions';
+
+  @override
+  String get pluginsFilterAll => 'All';
+
+  @override
+  String get pluginsFilterEnabled => 'Enabled';
+
+  @override
+  String get pluginsFilterAvailable => 'Available';
+
+  @override
+  String get pluginsSectionEnabled => 'Enabled';
+
+  @override
+  String get pluginsEmptyEnabled => 'No plugins enabled yet.';
+
+  @override
+  String get pluginsClearSearch => 'Clear search';
+
+  @override
+  String get pluginsCliPrerequisites => 'Prerequisites';
+
+  @override
+  String get pluginsCliToolHeading => 'Command-line tool';
+
+  @override
+  String pluginsCliMissingTitle(String binary) {
+    return '$binary not found';
+  }
+
+  @override
+  String get pluginsCliRecheck => 'Recheck';
+
+  @override
+  String get pluginsCliSetupGuide => 'Install & sign-in guide';
+
+  @override
+  String get pluginsAdvancedHeading => 'Advanced options';
+
+  @override
+  String pluginsAdvancedCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count options',
+      one: '1 option',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get pluginsMoreInfoHeading => 'More info';
+
+  @override
+  String get pluginsInfoVersion => 'Version';
+
+  @override
+  String get pluginsInfoSource => 'Source';
+
+  @override
+  String get pluginsInfoHomepage => 'Homepage';
+
+  @override
+  String get pluginsDefaultPathHint => 'Defaults to searching PATH';
+
+  @override
+  String pluginsInstallSemantic(String name) {
+    return 'Install $name';
+  }
+
+  @override
+  String pluginsEnabledMissingCliToast(String name, String binary) {
+    return 'Enabled $name, $binary not found';
+  }
+
+  @override
+  String get pluginsToastConfigure => 'Configure';
+
+  @override
+  String pluginsToastInstalled(String name) {
+    return 'Installed $name';
+  }
+
+  @override
+  String pluginsToastUninstalled(String name) {
+    return 'Uninstalled $name';
+  }
+
+  @override
+  String get pluginsSandboxDangerHint =>
+      'Allows reading or writing outside the workspace and running commands without restrictions.';
+
+  @override
+  String customizeSearchKind(String kind) {
+    return 'Search $kind…';
+  }
+
+  @override
+  String get customizeSaveIn => 'Save in';
+
+  @override
+  String get customizeReadOnlyShort => 'Read only';
+
+  @override
+  String get mcpConnectionHeading => 'Connection';
+
+  @override
+  String get mcpToolsHeading => 'Tools';
+
+  @override
+  String get stashResetFilters => 'Reset';
+
+  @override
+  String stashListHint(String modifier) {
+    return '$modifier-click to select multiple · Click status to mark done · Drag to reference';
+  }
+
+  @override
+  String get orchestratorSavedModesHeading => 'Saved orchestrator modes';
+
+  @override
+  String orchestratorSavedModesCount(int count) {
+    return '$count';
+  }
+
+  @override
+  String get orchestratorEditModeAction => 'Edit';
+
+  @override
+  String get orchestratorEditModeTooltip =>
+      'Adjust this orchestrator mode in chat';
+
+  @override
+  String get orchestratorDeleteModeTooltip => 'Delete this orchestrator mode';
+
+  @override
+  String orchestratorDeleteModeConfirm(String name) {
+    return 'Delete orchestrator mode \"$name\"?';
+  }
+
+  @override
+  String get orchestratorDeleteModeDetail =>
+      'This cannot be undone. Existing conversations are not affected.';
+
+  @override
+  String get orchestratorCreateModeAction => 'New orchestrator mode…';
+
+  @override
+  String get orchestratorDesigningMode => 'Design Mode';
+
+  @override
+  String get orchestratorDesignPlaceholderEmpty =>
+      'Describe how you want the team split, or ask AI to propose one for this repo…';
+
+  @override
+  String get orchestratorDesignPlaceholderRefine =>
+      'Tell AI how to adjust roles, models, or rules…';
+
+  @override
+  String get orchestratorWarRoomPlaceholder =>
+      'Message the coordinator, or use @member to speak directly to a teammate…';
+
+  @override
+  String get orchestratorTeamMembersLabel => 'Team:';
+
+  @override
+  String get orchestratorTeamBarHint => 'Click a member to @mention';
+
+  @override
+  String get orchestratorChimeInLabel => 'Direct to:';
+
+  @override
+  String get orchestratorCoordinatorName => 'Coordinator';
+
+  @override
+  String get orchestratorFallbackActive => 'fallback';
+
+  @override
+  String get orchestratorExitDesignAction => 'Exit design';
+
+  @override
+  String swarmStallUnanswered(String members, int seq) {
+    return 'Swarm stalled: $members did not reply to #$seq';
+  }
+
+  @override
+  String swarmStallUnread(int count) {
+    return 'Swarm stalled: coordinator missed $count board posts';
+  }
+
+  @override
+  String swarmStallReported(int seq) {
+    return 'Swarm stalled: monitor reported a stall at #$seq';
+  }
+
+  @override
+  String swarmStallMemberQuota(String member) {
+    return 'Swarm stalled: @$member ran out of quota';
+  }
+
+  @override
+  String swarmStallMemberFailed(String member) {
+    return 'Swarm stalled: @$member stopped with an error';
+  }
+
+  @override
+  String get swarmStallResume => 'Resume';
+
+  @override
+  String get swarmStallDismiss => 'Dismiss';
+
+  @override
+  String get modelsDisplayNames => 'Model Display Names';
+
+  @override
+  String get modelsDisplayNamesDescription =>
+      'Unified display names shown on desktop and mobile. Leave a field blank to auto-shorten.';
+
+  @override
+  String get modelsDisplayNamesEdit => 'Edit';
+
+  @override
+  String modelsDisplayNamesCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count custom',
+      one: '1 custom',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get modelsDisplayNamesSearch => 'Filter models…';
+
+  @override
+  String get modelsDisplayNamesCustomHeading => 'Custom rules';
+
+  @override
+  String get modelsDisplayNamesAddRule => 'Add rule';
+
+  @override
+  String get modelsDisplayNamesKeyPlaceholder => 'Model ID or name';
+
+  @override
+  String get modelsDisplayNamesValuePlaceholder => 'Display name';
+
+  @override
+  String get modelsDisplayNamesResetAll => 'Reset all';
+
+  @override
+  String get modelsDisplayNamesEmpty =>
+      'No models discovered yet. Add a custom rule below by model ID or original name.';
+
+  @override
+  String turnUsageBreakdownCost(String coordinator, String worker) {
+    return 'Coordinator $coordinator · Worker $worker';
+  }
+
+  @override
+  String turnUsageBreakdownTokens(String coordinator, String worker) {
+    return 'Coordinator $coordinator · Worker $worker';
+  }
+
+  @override
+  String turnUsageUnpriced(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count unpriced calls',
+      one: '1 unpriced call',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String turnUsageUnclassified(String tokens) {
+    return 'Unclassified $tokens';
   }
 }

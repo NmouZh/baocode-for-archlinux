@@ -113,7 +113,18 @@ void main() {
       ...defaultLinkRelays,
       'https://my.relay',
     ]);
-    expect(defaultLinkRelays.length, greaterThanOrEqualTo(2));
+    expect(defaultLinkRelays, isNotEmpty);
+    expect(
+      filterActiveRelays([
+        'https://relay-hk1.baocode.dev/',
+        'https://relay-us1.baocode.dev',
+        'https://relay-jp1.baocode.dev',
+      ]),
+      ['https://relay-hk1.baocode.dev'],
+    );
+    expect(filterActiveRelays(['https://relay-us1.baocode.dev']), [
+      'https://relay-us1.baocode.dev',
+    ]);
   });
 
   test('LAN addresses are told from those across the internet', () {
@@ -135,5 +146,14 @@ void main() {
     );
     expect(LinkPath.fromJson(path.toJson()), path);
     expect(LinkPath.fromJson(null), LinkPath.none);
+  });
+
+  test('LinkPath.toString includes addr', () {
+    const path = LinkPath(
+      LinkPathKind.direct,
+      rtt: Duration(milliseconds: 12),
+      addr: '203.0.113.7:47100',
+    );
+    expect(path.toString(), contains('203.0.113.7:47100'));
   });
 }

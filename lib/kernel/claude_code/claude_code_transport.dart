@@ -52,6 +52,7 @@ class ClaudeLaunch {
     this.model,
     this.permissionMode,
     this.effort,
+    this.fast,
     this.thinking,
     this.autocompact,
     this.autoModeDuringPlan,
@@ -59,19 +60,24 @@ class ClaudeLaunch {
     this.persist = true,
     this.env,
     this.builtinCore = false,
+    this.pluginId,
     this.settingsPath,
     this.promptPath,
     this.directories = const [],
+    this.skillsDirectory,
     this.folderInstructions = true,
     this.readable = const [],
     this.instructions,
     this.ownPrompt = false,
+    this.approvesAll = false,
+    this.noQuestions = false,
     this.models = const [],
     this.additionalModels = const [],
     this.sdkServers = const [],
     this.tools,
     this.userServers = false,
     this.allowed = const [],
+    this.disallowedTools = const [],
     this.switches = ExtensionSwitches.none,
   });
 
@@ -102,9 +108,16 @@ class ClaudeLaunch {
   /// say), as the flag settings allow them.
   final List<String> allowed;
 
+  /// Tools denied and hidden from the model via `permissions.deny`.
+  final List<String> disallowedTools;
+
   /// Folders it works in besides [cwd] (a multi-folder workspace's): each
   /// an `--add-dir`, their `CLAUDE.md` read as [cwd]'s is.
   final List<String> directories;
+
+  /// A temporary directory holding projected local user skills on a remote
+  /// host: given as `--add-dir` without affecting [folderInstructions].
+  final String? skillsDirectory;
 
   /// Whether the `CLAUDE.md` of [directories] is read; not for those it
   /// only reaches into (a bot's, the user's projects).
@@ -118,6 +131,15 @@ class ClaudeLaunch {
   /// in place of Claude Code's own and [appendedSystemPrompt]: an agent
   /// that does not code (a bot's).
   final bool ownPrompt;
+
+  /// Whether this session runs unattended (a bot: approvals and interactive
+  /// questions are answered automatically without desktop prompts).
+  final bool approvesAll;
+
+  /// Whether interactive questions and plan prompts are strictly disabled
+  /// (`canAsk: false` on built-in core; immediate non-blocking deny with
+  /// proceed-with-defaults guidance if invoked).
+  final bool noQuestions;
 
   /// The session id to continue.
   final String? resume;
@@ -133,6 +155,10 @@ class ClaudeLaunch {
 
   final String? permissionMode;
   final String? effort;
+
+  /// Initial fast-mode selection forwarded to plugin transports (`'fast'` or
+  /// `'standard'`); null when unset.
+  final String? fast;
 
   /// Whether the model thinks, as Claude Code's `alwaysThinkingEnabled`
   /// setting: false turns it off; null leaves the user's own.
@@ -172,6 +198,11 @@ class ClaudeLaunch {
   /// the session's model or one its roles pick (ModelProviders.builtinCoreOnly).
   final bool builtinCore;
 
+  /// Agent plugin id to run via `PluginClaudeTransport` (locally or on a
+  /// remote host) when the picked model belongs to an enabled plugin
+  /// (`@plugin:<pluginId>/<modelId>`).
+  final String? pluginId;
+
   /// A file the flag settings ([settings]) are written to, given in their
   /// place: so that a key in them is in no command line.
   final String? settingsPath;
@@ -206,12 +237,13 @@ class ClaudeLaunch {
   /// This launch with [systemPrompt] in the file at [path].
   ClaudeLaunch withPromptFile(String path) => copyWith(promptPath: path);
 
-  /// This launch in [cwd], or with [env], or its flag settings in the file
-  /// at [settingsPath], or its prompt in the file at [promptPath], or with
-  /// [instructions].
+  /// This launch in [cwd], or with [env], or with [skillsDirectory], or its
+  /// flag settings in the file at [settingsPath], or its prompt in the file at
+  /// [promptPath], or with [instructions].
   ClaudeLaunch copyWith({
     String? cwd,
     Map<String, String>? env,
+    String? skillsDirectory,
     String? settingsPath,
     String? promptPath,
     String? instructions,
@@ -221,6 +253,7 @@ class ClaudeLaunch {
     model: model,
     permissionMode: permissionMode,
     effort: effort,
+    fast: fast,
     thinking: thinking,
     autocompact: autocompact,
     autoModeDuringPlan: autoModeDuringPlan,
@@ -228,19 +261,24 @@ class ClaudeLaunch {
     persist: persist,
     env: env ?? this.env,
     builtinCore: builtinCore,
+    pluginId: pluginId,
     settingsPath: settingsPath ?? this.settingsPath,
     promptPath: promptPath ?? this.promptPath,
     directories: directories,
+    skillsDirectory: skillsDirectory ?? this.skillsDirectory,
     folderInstructions: folderInstructions,
     readable: readable,
     instructions: instructions ?? this.instructions,
     ownPrompt: ownPrompt,
+    approvesAll: approvesAll,
+    noQuestions: noQuestions,
     models: models,
     additionalModels: additionalModels,
     sdkServers: sdkServers,
     tools: tools,
     userServers: userServers,
     allowed: allowed,
+    disallowedTools: disallowedTools,
     switches: switches,
   );
 
@@ -269,6 +307,15 @@ class ClaudeLaunch {
     ...switchSettings(switches),
     'env': {
       ...unsetEnvironment,
+      if (autocompact case final tokens?) ...{
+        // `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in the shell or the user's
+        // `~/.claude/settings.json` takes precedence over `--autocompact`;
+        // clear it whenever BaoCode picks the context window (and clear
+        // `CLAUDE_CODE_DISABLE_1M_CONTEXT` when picking above 200K), still
+        // letting a provider's explicit `env` win below.
+        'CLAUDE_CODE_AUTO_COMPACT_WINDOW': '',
+        if (tokens > 200000) 'CLAUDE_CODE_DISABLE_1M_CONTEXT': '',
+      },
       ...?env,
       if (directories.isNotEmpty && folderInstructions)
         ...additionalDirectoriesEnvironment,
@@ -284,7 +331,7 @@ class ClaudeLaunch {
     bool whole = false,
   }) {
     final allow = [for (final folder in readable) readRule(folder), ...allowed];
-    final deny = switches.denyRules;
+    final deny = [...switches.denyRules, ...disallowedTools];
     final overrides = switches.skillOverrides;
     return {
       if (whole || allow.isNotEmpty || deny.isNotEmpty)
@@ -360,6 +407,7 @@ class ClaudeLaunch {
     ],
     if (resume case final id?) ...['--resume', id],
     for (final directory in directories) ...['--add-dir', directory],
+    if (skillsDirectory case final dir?) ...['--add-dir', dir],
     if (!withSettings)
       ...const <String>[]
     else if (settingsPath case final path?) ...[
@@ -440,17 +488,41 @@ When you mention a specific file or folder in your reply (one you read, changed,
 The chat renders GitHub-flavored Markdown, and also:
 - Math (TeX): inline $E=mc^2$ or \(...\); display $$...$$ or \[...\] on lines of their own. Not in a ```math fence, which shows as code.
 - Mermaid: a ```mermaid block is drawn as a diagram (flowchart, sequence, class, state, ER, gantt, pie, mindmap, timeline, gitGraph…). Prefer flowchart LR to TD: the chat is wider than it is tall. Keep it under about 100 nodes and 200 lines, and quote labels with symbols: A["load (cached)"]; a larger or invalid one shows as its source.
-- Images: ![alt](path/to/shot.png) shows a local image inline.
+- Images: ![alt](path/to/shot.png) shows a local image inline. If the path contains spaces, wrap it in angle brackets: ![alt](</Users/me/My Project/shot.png>).
 - Folding: <details><summary>Title</summary> … </details>, the tags on lines of their own, folds long logs or output away.
 Use them where they make the answer clearer (a diagram for a flow or a structure, math for a formula), not as decoration. Other HTML shows as text.
+
+Writing style:
+- Keep lists flat (at most one level; never nest bullet or numbered lists). To group items, use a heading (###) or a short bold lead-in followed by a flat list—never put sub-bullets under a bullet or use filenames as parent list items.
+- Use inline code (backticks) sparingly: only for commands, config keys, or exact identifiers that need to be distinguished, not for every term or full function signatures with parameter lists.
+- Summarize changes by user-visible behavior and outcome, not a file-by-file inventory of internal helpers or private symbols. Attach file links naturally at the end of a point, and mention internal function names only when the user asks for implementation details.
 </formatting>''';
 
-  /// Lets the host rewind the files a turn changed, and has the CLI say
-  /// when it is at work and when idle (`session_state_changed`).
+  /// Enables todo/task tools on third-party and newer models unless the user
+  /// explicitly overrides it.
+  static const todoToolsVariable = 'CLAUDE_CODE_ENABLE_TODO_TOOLS';
+
+  /// Lets the host rewind the files a turn changed, has the CLI say
+  /// when it is at work and when idle (`session_state_changed`), and enables
+  /// todo/task tools by default (leaving `CLAUDE_CODE_ENABLE_TASKS` unset so
+  /// both modern Task tools and explicit legacy TodoWrite opt-ins work).
   static const environment = {
     'CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING': '1',
     'CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS': '1',
+    todoToolsVariable: '1',
   };
+
+  /// Returns [environment] while preserving an explicit non-empty
+  /// `CLAUDE_CODE_ENABLE_TODO_TOOLS` override from [userEnvironment].
+  static Map<String, String> environmentFor([
+    Map<String, String> userEnvironment = const {},
+  ]) {
+    final override = userEnvironment[todoToolsVariable];
+    if (override != null && override.isNotEmpty) {
+      return {...environment, todoToolsVariable: override};
+    }
+    return environment;
+  }
 }
 
 /// Starts Claude Code; throws [ClaudeUnavailable] when it cannot.

@@ -702,6 +702,24 @@ class UsageCost {
     (parts[price.currency] ??= UsageCostParts()).addAll(of);
   }
 
+  /// Adds an upstream-reported flat cost without a per-token price breakdown.
+  void addReported(String currency, double amount) {
+    add(currency, amount);
+    (parts[currency] ??= UsageCostParts()).fees += amount;
+  }
+
+  /// Adds [call]: its explicit [UsageCall.costUsd] when positive, else at
+  /// [price] if given, else counted as [unpriced] when it used tokens.
+  void addMeasured(UsageCall call, ModelPrice? price) {
+    if (call.costUsd case final usd? when usd > 0) {
+      addReported('USD', usd);
+    } else if (price != null) {
+      addCall(call, price);
+    } else if (call.total > 0) {
+      unpriced++;
+    }
+  }
+
   void addAll(UsageCost other) {
     for (final MapEntry(:key, :value) in other.byCurrency.entries) {
       add(key, value);
@@ -809,6 +827,22 @@ class UsagePrices extends ChangeNotifier {
         null => null,
       };
 
+  /// Strips internal `@plugin:<id>/` routing prefixes and `[1m]` / `-YYYYMMDD`
+  /// suffixes so user-configured or wildcard prices match normalized models
+  /// consistently across providers.
+  static String canonicalModelId(String raw) {
+    var value = raw.trim();
+    if (value.startsWith('@plugin:')) {
+      final slash = value.indexOf('/');
+      if (slash >= 0 && slash + 1 < value.length) {
+        value = value.substring(slash + 1).trim();
+      }
+    }
+    return value
+        .replaceFirst(RegExp(r'\[[^\]]*\]$'), '')
+        .replaceFirst(RegExp(r'-\d{8}$'), '');
+  }
+
   /// What [of] works [model]'s price on [upstream] out from: its own, or
   /// another's with the upstream's [rate] (none: as it is); and the key it
   /// is kept by (none: Anthropic's, built in).
@@ -821,13 +855,26 @@ class UsagePrices extends ChangeNotifier {
     if (_pick(_prices[own], at) case final price?) {
       return (price: price, rate: null, key: own);
     }
+    final canonical = canonicalModelId(model);
+    if (canonical != model) {
+      final ownCanonical = key(upstream, canonical);
+      if (_pick(_prices[ownCanonical], at) case final price?) {
+        return (price: price, rate: null, key: ownCanonical);
+      }
+    }
     final rate = _rates[upstream];
     final any = key(null, model);
     if (_pick(_prices[any], at) case final price?) {
       return (price: price, rate: rate, key: any);
     }
+    if (canonical != model) {
+      final anyCanonical = key(null, canonical);
+      if (_pick(_prices[anyCanonical], at) case final price?) {
+        return (price: price, rate: rate, key: anyCanonical);
+      }
+    }
     if (upstream == ClaudePrices.upstream || rate != null) {
-      if (ClaudePrices.of(model) case final price?) {
+      if (ClaudePrices.of(canonical) case final price?) {
         return (price: price, rate: rate, key: null);
       }
     }
@@ -837,15 +884,35 @@ class UsagePrices extends ChangeNotifier {
   ModelPrice? priceOf(UsageCall call) =>
       of(call.provider, call.model, at: call.at);
 
+  /// Whether [of] for ([upstream], [model]) returns the same [ModelPrice] for
+  /// every timestamp (at most one price version configured for both the
+  /// upstream-specific key and the wildcard key).
+  bool isTimeInvariant(String upstream, String model) {
+    final canonical = canonicalModelId(model);
+    return (_prices[key(upstream, model)]?.length ?? 0) <= 1 &&
+        (_prices[key(null, model)]?.length ?? 0) <= 1 &&
+        (canonical == model ||
+            ((_prices[key(upstream, canonical)]?.length ?? 0) <= 1 &&
+                (_prices[key(null, canonical)]?.length ?? 0) <= 1));
+  }
+
+  /// What [call] cost: its explicit upstream-reported [UsageCall.costUsd] when
+  /// positive, else priced from [priceOf]; null when unpriced.
+  ({double amount, String currency})? callCost(UsageCall call) {
+    if (call.costUsd case final usd? when usd > 0) {
+      return (amount: usd, currency: 'USD');
+    }
+    if (priceOf(call) case final price?) {
+      return (amount: price.cost(call), currency: price.currency);
+    }
+    return null;
+  }
+
   /// What [calls] cost, by currency.
   UsageCost costOf(Iterable<UsageCall> calls) {
     final cost = UsageCost();
     for (final call in calls) {
-      if (priceOf(call) case final price?) {
-        cost.addCall(call, price);
-      } else if (call.total > 0) {
-        cost.unpriced++;
-      }
+      cost.addMeasured(call, priceOf(call));
     }
     return cost;
   }
@@ -1055,6 +1122,7 @@ abstract final class ClaudePrices {
 
   /// By the model's name as Anthropic gives it, without a date.
   static final Map<String, ModelPrice> prices = {
+    'claude-fable-5-2': _price(8, 40, 0.2, fast: 2),
     'claude-fable-5-1': _price(10, 50, 0.25),
     'claude-mythos-5-1': _price(10, 50, 0.25),
     'claude-fable-5': _price(10, 50, 1),

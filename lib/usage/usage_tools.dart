@@ -117,6 +117,12 @@ abstract final class UsageTools {
             'How many of the latest calls to list (default 10, '
             'at most 50).',
       },
+      'includeAuxiliary': {
+        'type': 'boolean',
+        'description':
+            'Whether to include auxiliary side calls (default follows '
+            'Settings → Usage, off by default).',
+      },
     },
   };
 
@@ -346,8 +352,10 @@ abstract final class UsageTools {
     'cacheRead': t.cacheRead,
     'cacheWrite': t.cacheWrite,
     'output': t.output,
+    if (t.unclassified > 0) 'unclassified': t.unclassified,
     if (t.reasoning > 0) 'reasoning': t.reasoning,
-    'cacheHitRate': double.parse(t.cacheHitRate.toStringAsFixed(4)),
+    if (t.cacheHitRate case final rate?)
+      'cacheHitRate': double.parse(rate.toStringAsFixed(4)),
     'avgFirstTokenMs': ?t.averageFirstToken?.inMilliseconds,
     'avgDurationMs': ?t.averageDuration?.inMilliseconds,
     if (t.averageSpeed case final speed?)
@@ -375,6 +383,7 @@ abstract final class UsageTools {
       'cacheRead': call.cacheRead,
       'cacheWrite': call.cacheWrite,
       'output': call.output,
+      if (call.reasoning > 0) 'reasoning': call.reasoning,
       'serviceTier': ?call.serviceTier,
       'geo': ?call.geo,
       if (call.serverTools.isNotEmpty) 'serverTools': call.serverTools,
@@ -382,7 +391,9 @@ abstract final class UsageTools {
       'durationMs': call.duration.inMilliseconds,
       if (call.speed case final speed?)
         'outputTokensPerSecond': double.parse(speed.toStringAsFixed(1)),
-      if (price != null) ...{
+      if (call.costUsd case final usd? when usd > 0)
+        'cost': {'USD': double.parse(usd.toStringAsFixed(6))}
+      else if (price != null) ...{
         'cost': {
           price.currency: double.parse(price.cost(call).toStringAsFixed(6)),
         },
@@ -431,10 +442,10 @@ abstract final class UsageTools {
     if (!all && session == null) {
       return {'error': 'No conversation to report: give its id, or "all".'};
     }
-    final calls = all
+    final rawCalls = all
         ? await ledger.range(from: at.subtract(Duration(days: days)))
         : await ledger.ofSession(session!);
-    if (calls.isEmpty) {
+    if (rawCalls.isEmpty) {
       return {
         'scope': all ? 'all, last $days days' : 'conversation $session',
         'calls': 0,
@@ -443,6 +454,11 @@ abstract final class UsageTools {
             'from the sessions started since.',
       };
     }
+    final includeAuxiliary = input['includeAuxiliary'] == true;
+    final calls = includeAuxiliary ? rawCalls : ledger.shown(rawCalls);
+    final auxiliaryCalls = rawCalls
+        .where((c) => c.requestClass == UsageClass.auxiliary)
+        .length;
     final summary = UsageSummary.of(
       calls,
       const UsageFilter(),
@@ -459,6 +475,7 @@ abstract final class UsageTools {
       'from': summary.totals.first?.toIso8601String(),
       'until': summary.totals.last?.toIso8601String(),
       'totals': _totals(summary.totals),
+      if (auxiliaryCalls > 0) 'auxiliaryCalls': auxiliaryCalls,
       'byModel': [
         for (final group in UsageSummary.ranked(summary.byModel))
           {
@@ -471,7 +488,18 @@ abstract final class UsageTools {
         'byAgent': [
           for (final group in UsageSummary.ranked(summary.byAgent))
             {
-              'agent': group.key.isEmpty ? 'main' : group.label ?? group.key,
+              'agent': group.key.isEmpty
+                  ? 'main'
+                  : UsageCall.isWorkerKey(group.key)
+                  ? (group.label ??
+                        () {
+                          final raw = group.key.substring(
+                            UsageCall.workerKeyPrefix.length,
+                          );
+                          return raw.length > 8 ? raw.substring(0, 8) : raw;
+                        }())
+                  : (group.label ?? group.key),
+              if (UsageCall.isWorkerKey(group.key)) 'kind': 'worker',
               'task': ?group.detail,
               ..._totals(group.totals),
             },
@@ -652,6 +680,7 @@ abstract final class UsageTools {
           String,
           ({
             String upstream,
+            String? providerName,
             String model,
             int calls,
             Set<String> tiers,
@@ -664,6 +693,7 @@ abstract final class UsageTools {
       final seen = used[key];
       used[key] = (
         upstream: call.provider,
+        providerName: call.providerName ?? seen?.providerName,
         model: call.model,
         calls: (seen?.calls ?? 0) + 1,
         tiers: {...?seen?.tiers, ?call.serviceTier},
@@ -671,7 +701,7 @@ abstract final class UsageTools {
         tools: {...?seen?.tools, ...call.serverTools.keys},
       );
     }
-    Map<String, Object?> upstreamOf(String id) {
+    Map<String, Object?> upstreamOf(String id, String? providerName) {
       // Claude Code's own: Anthropic's, its prices known here.
       if (id == ClaudePrices.upstream) {
         return {
@@ -683,7 +713,7 @@ abstract final class UsageTools {
       final upstream = upstreams?.provider(id);
       return {
         'upstream': id,
-        'upstreamName': ?upstream?.name,
+        'upstreamName': ?(upstream?.name ?? providerName),
         'baseUrl': ?upstream?.baseUrl,
       };
     }
@@ -714,7 +744,7 @@ abstract final class UsageTools {
         for (final entry in used.values)
           {
             'model': entry.model,
-            ...upstreamOf(entry.upstream),
+            ...upstreamOf(entry.upstream, entry.providerName),
             'calls': entry.calls,
             if (entry.tiers.isNotEmpty) 'serviceTiersSeen': [...entry.tiers],
             if (entry.geos.isNotEmpty) 'geosSeen': [...entry.geos],

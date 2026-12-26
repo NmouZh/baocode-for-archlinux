@@ -51,13 +51,15 @@ class _UsageContextSectionState extends State<UsageContextSection> {
   int? _picked;
 
   /// Each agent's requests that had a context: the main agent's own (and
-  /// its compactions), a subagent's all.
+  /// its compactions), a subagent's or orchestrator worker's own.
   Map<String, List<UsageCall>> get _byAgent {
     final byAgent = <String, List<UsageCall>>{};
     for (final call in widget.summary.calls) {
       if (call.failed || call.cancelled || call.prompt <= 0) continue;
+      if (call.requestClass == UsageClass.auxiliary) continue;
       final agent = call.agentKey;
-      if (agent.isEmpty &&
+      if ((agent.isEmpty ||
+              (UsageCall.isWorkerKey(agent) && call.agentId == null)) &&
           call.requestClass != UsageClass.main &&
           call.requestClass != UsageClass.compaction) {
         continue;
@@ -100,12 +102,22 @@ class _UsageContextSectionState extends State<UsageContextSection> {
         else if (c.compacted)
           i: l10n.ustatCompactedAfter,
     };
-    String label(String agent) => agent.isEmpty
-        ? l10n.ustatMainAgent
-        : (widget.agentLabel?.call(agent) ?? agent);
+    String label(String agent) {
+      if (agent.isEmpty) return l10n.ustatMainAgent;
+      if (widget.agentLabel case final cb?) return cb(agent);
+      if (UsageCall.isWorkerKey(agent)) {
+        final raw = agent.substring(UsageCall.workerKeyPrefix.length);
+        final first = byAgent[agent]?.firstOrNull;
+        final name = first?.effectiveWorkerName;
+        if (name != null && name.isNotEmpty) return name;
+        return raw.length > 8 ? raw.substring(0, 8) : raw;
+      }
+      return agent;
+    }
+
     final prices = UsagePrices.current;
-    String? costOf(UsageCall c) => switch (prices.priceOf(c)) {
-      final price? => UsagePrices.money(price.cost(c), price.currency),
+    String? costOf(UsageCall c) => switch (prices.callCost(c)) {
+      (:final amount, :final currency) => UsagePrices.money(amount, currency),
       null => null,
     };
     // Over more than a day: each time its day.
@@ -145,6 +157,10 @@ class _UsageContextSectionState extends State<UsageContextSection> {
             UsageTabs<String>(
               value: agent,
               onChanged: _pick,
+              collapsedRows: 2,
+              expandedMaxHeight: 220,
+              moreLabel: (n) => l10n.ustatShowAll(n),
+              lessLabel: l10n.ustatShowLess,
               tabs: [
                 for (final key in agents)
                   (
@@ -196,6 +212,7 @@ class _UsageContextSectionState extends State<UsageContextSection> {
             previous: picked > 0 ? requests[picked - 1] : null,
             index: picked,
             count: requests.length,
+            cacheReported: widget.summary.reportsCache(call),
             onStep: (step) => setState(
               () => _picked = (picked + step).clamp(0, requests.length - 1),
             ),
@@ -222,6 +239,7 @@ class UsageContextBreakdown extends StatefulWidget {
     this.previous,
     this.index,
     this.count,
+    this.cacheReported,
     this.onStep,
   });
 
@@ -234,6 +252,10 @@ class UsageContextBreakdown extends StatefulWidget {
   /// through (−1, 1).
   final int? index;
   final int? count;
+
+  /// Whether [call]'s upstream and model are known to report cache counts;
+  /// null falls back to whether [call] itself has any cache read or write.
+  final bool? cacheReported;
   final ValueChanged<int>? onStep;
 
   @override
@@ -283,11 +305,18 @@ class _UsageContextBreakdownState extends State<UsageContextBreakdown>
               if (call.requestClass != UsageClass.main)
                 UsageFormat.ofClass(context, call.requestClass),
               call.model,
-              if (UsagePrices.current.priceOf(call) case final price?)
-                UsagePrices.money(price.cost(call), price.currency),
+              if (UsagePrices.current.callCost(call) case (
+                :final amount,
+                :final currency,
+              ))
+                UsagePrices.money(amount, currency),
               l10n.ustatCacheHitShort(
                 UsageFormat.percent(
-                  call.prompt == 0 ? 0 : call.cacheRead / call.prompt,
+                  call.prompt == 0 ||
+                          !(widget.cacheReported ??
+                              (call.cacheRead > 0 || call.cacheWrite > 0))
+                      ? null
+                      : call.cacheRead / call.prompt,
                 ),
               ),
             ].join('  ·  '),

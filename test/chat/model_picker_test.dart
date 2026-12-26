@@ -34,6 +34,7 @@ void main() {
     WidgetTester tester,
     List<KernelOption> options, {
     bool footer = true,
+    bool alwaysShowGroups = false,
     KernelOption? selected,
     List<ModelSettingChoice> Function(KernelOption option)? settingsOf,
   }) async {
@@ -57,6 +58,7 @@ void main() {
                 selected: selected ?? options.first,
                 focusNode: focus,
                 searchPlaceholder: 'Search models',
+                alwaysShowGroups: alwaysShowGroups,
                 settingsOf: settingsOf,
                 footers: [
                   if (footer)
@@ -88,6 +90,15 @@ void main() {
     ]);
     await open(tester, 'Default');
     expect(find.text('Claude Code'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    // With alwaysShowGroups, a lone custom upstream still displays its heading.
+    await pump(tester, [
+      _option('@gw/gpt-5', 'GPT-5', _gateway),
+    ], alwaysShowGroups: true);
+    await open(tester, 'GPT-5');
+    expect(find.text('Gateway'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
 
@@ -721,4 +732,105 @@ void main() {
     expect(find.text('Manage Models…'), findsNothing);
     expect(picked, isEmpty);
   });
+
+  testWidgets('switching resetScope closes open menu immediately (#1652)', (
+    tester,
+  ) async {
+    final sessionA = Object();
+    final sessionB = Object();
+    final focus = FocusNode();
+    addTearDown(focus.dispose);
+    final options = [
+      _option('default', 'Default', _builtin),
+      _option('opus', 'Opus', _builtin),
+    ];
+
+    Future<void> pumpScoped(Object scope) => tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomLeft,
+            child: Focus(
+              focusNode: focus,
+              child: ComposerPicker(
+                resetScope: scope,
+                options: options,
+                selected: options.first,
+                focusNode: focus,
+                onSelected: (_) {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await pumpScoped(sessionA);
+    await open(tester, 'Default');
+    expect(find.text('Opus'), findsOneWidget);
+    expect(FloatingRegistry.isPopoverOpen, isTrue);
+
+    await pumpScoped(sessionB);
+    await tester.pump();
+    expect(find.text('Opus'), findsNothing);
+    expect(FloatingRegistry.isPopoverOpen, isFalse);
+  });
+
+  testWidgets(
+    'offstage tab switch closes open picker and releases FloatingRegistry (#1652)',
+    (tester) async {
+      final focus = FocusNode();
+      addTearDown(focus.dispose);
+      final options = [
+        _option('default', 'Default', _builtin),
+        _option('opus', 'Opus', _builtin),
+      ];
+
+      Future<void> pumpTabs({required int active}) => tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: Stack(
+              children: [
+                Offstage(
+                  offstage: active != 0,
+                  child: TickerMode(
+                    enabled: active == 0,
+                    child: Align(
+                      alignment: Alignment.bottomLeft,
+                      child: ComposerPicker(
+                        options: options,
+                        selected: options.first,
+                        focusNode: focus,
+                        onSelected: (_) {},
+                      ),
+                    ),
+                  ),
+                ),
+                if (active == 1) const Center(child: Text('Second tab')),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      await pumpTabs(active: 0);
+      await open(tester, 'Default');
+      expect(find.text('Opus'), findsOneWidget);
+      expect(FloatingRegistry.isPopoverOpen, isTrue);
+
+      await pumpTabs(active: 1);
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Second tab'), findsOneWidget);
+      expect(find.text('Opus'), findsNothing);
+      expect(FloatingRegistry.isPopoverOpen, isFalse);
+
+      // Returning to the first tab does not resurrect the dismissed picker.
+      await pumpTabs(active: 0);
+      await tester.pumpAndSettle();
+      expect(find.text('Opus'), findsNothing);
+    },
+  );
 }

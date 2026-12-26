@@ -5,6 +5,11 @@ import 'usage_capture.dart';
 import 'usage_record.dart';
 import 'usage_trace.dart';
 
+typedef ClaudeQuotaReading = ({
+  Map<String, double> utilization,
+  Map<String, DateTime> resetsAt,
+});
+
 /// Claude Code's own calls (as it is logged in: a Claude plan, or
 /// Anthropic's API), which go to Anthropic without the model proxy: each
 /// read from what the CLI prints of it, for the [UsageLedger] as the
@@ -32,6 +37,9 @@ class ClaudeUsageMeter {
   ClaudeUsageMeter({
     required this.record,
     required this.session,
+    this.parentSessionId,
+    this.workerId,
+    this.workerName,
     this.provider = 'claude-code',
     this.providerName,
     this.quota,
@@ -56,13 +64,38 @@ class ClaudeUsageMeter {
 
   /// The conversation's id as it is now (the CLI tells it at start).
   final String? Function() session;
+
+  /// Optional coordinator session id owning this worker session for immediate
+  /// first-packet usage roll-up.
+  final String? parentSessionId;
+
+  /// Optional explicit orchestrator worker id and member name snapshot.
+  final String? workerId;
+  final String? workerName;
+
+  /// Resolves the worker id stamped on recorded calls: explicit [workerId],
+  /// else [currentSession] when distinct from [parentSessionId].
+  String? effectiveWorkerIdFor(String? currentSession) {
+    if (workerId case final id? when id.trim().isNotEmpty) return id.trim();
+    final parent = parentSessionId?.trim();
+    final self = currentSession?.trim();
+    if (parent != null &&
+        parent.isNotEmpty &&
+        self != null &&
+        self.isNotEmpty &&
+        self != parent) {
+      return self;
+    }
+    return null;
+  }
+
   final String provider;
 
   /// The plan or the login it went as ("Claude Max").
   String? providerName;
 
   /// The plan's limits as last told, by window (`five_hour`: 0 to 1).
-  final Map<String, double> Function()? quota;
+  final ClaudeQuotaReading Function()? quota;
 
   final DateTime Function() _clock;
 
@@ -79,7 +112,7 @@ class ClaudeUsageMeter {
 
   /// Those done but seen only whole, kept at the turn's end, their output
   /// made up then; with what they were then.
-  final List<({_Call call, bool compacted, Map<String, double>? quota})> _held =
+  final List<({_Call call, bool compacted, ClaudeQuotaReading? quota})> _held =
       [];
 
   /// The subagents started (the Agent tool's calls), by the call's id.
@@ -182,6 +215,7 @@ class ClaudeUsageMeter {
   UsageCall _askingProgress() {
     final now = _clock();
     final at = _requestedAt ?? now;
+    final currentSession = session();
     return UsageCall(
       at: at,
       duration: now.difference(at),
@@ -190,7 +224,10 @@ class ClaudeUsageMeter {
       providerName: providerName,
       protocol: 'anthropic',
       model: _clean(_model ?? ''),
-      session: session(),
+      session: currentSession,
+      parentSessionId: parentSessionId,
+      workerId: effectiveWorkerIdFor(currentSession),
+      workerName: workerName,
     );
   }
 
@@ -199,6 +236,7 @@ class ClaudeUsageMeter {
     if (call == null) return _askingProgress();
     final tokens = call.usage;
     final agent = call.parent == null ? null : _agents[call.parent];
+    final currentSession = session();
     return UsageCall(
       at: call.at,
       duration: _clock().difference(call.at),
@@ -209,7 +247,10 @@ class ClaudeUsageMeter {
       providerName: providerName,
       protocol: 'anthropic',
       model: _clean(call.model ?? ''),
-      session: session(),
+      session: currentSession,
+      parentSessionId: parentSessionId,
+      workerId: effectiveWorkerIdFor(currentSession),
+      workerName: workerName,
       requestClass: call.parent == null ? UsageClass.main : UsageClass.subagent,
       agentId: call.parent,
       agentType: agent?.type,
@@ -250,6 +291,7 @@ class ClaudeUsageMeter {
       case 'api_retry':
         final now = _clock();
         final at = _requestedAt ?? now;
+        final currentSession = session();
         record(
           _stamp(
             UsageCall(
@@ -261,7 +303,10 @@ class ClaudeUsageMeter {
               providerName: providerName,
               protocol: 'anthropic',
               model: _clean(_model ?? ''),
-              session: session(),
+              session: currentSession,
+              parentSessionId: parentSessionId,
+              workerId: effectiveWorkerIdFor(currentSession),
+              workerName: workerName,
             ),
           ),
         );
@@ -444,7 +489,7 @@ class ClaudeUsageMeter {
   void _keep(
     _Call call, {
     required bool compacted,
-    Map<String, double>? quota,
+    ClaudeQuotaReading? quota,
     int more = 0,
   }) {
     final events = call.events;
@@ -472,12 +517,13 @@ class ClaudeUsageMeter {
   UsageCall _build(
     _Call call, {
     required bool compacted,
-    Map<String, double>? quota,
+    ClaudeQuotaReading? quota,
     int more = 0,
     String? traceId,
   }) {
     final tokens = call.usage;
     final agent = call.parent == null ? null : _agents[call.parent];
+    final currentSession = session();
     return UsageCall(
       at: call.at,
       duration: call.timed ? _clock().difference(call.at) : Duration.zero,
@@ -492,7 +538,10 @@ class ClaudeUsageMeter {
       serviceTier: tokens.serviceTier,
       geo: tokens.geo,
       serverTools: tokens.serverTools,
-      session: session(),
+      session: currentSession,
+      parentSessionId: parentSessionId,
+      workerId: effectiveWorkerIdFor(currentSession),
+      workerName: workerName,
       requestClass: call.parent == null ? UsageClass.main : UsageClass.subagent,
       context: switch (call.parent == null ? makeup?.call() : null) {
         final detail? => usageContextOf(
@@ -512,7 +561,8 @@ class ClaudeUsageMeter {
       cacheWriteLong: tokens.cacheWriteLong,
       stopReason: call.stopReason,
       toolCalls: call.tools,
-      quota: quota ?? const {},
+      quota: quota?.utilization ?? const {},
+      quotaResetsAt: quota?.resetsAt ?? const {},
       traceId: traceId,
     );
   }
@@ -620,6 +670,7 @@ class ClaudeUsageMeter {
     _keepHeld();
     if (past.total == 0) return;
     final now = _clock();
+    final currentSession = session();
     record(
       _stamp(
         UsageCall(
@@ -630,7 +681,10 @@ class ClaudeUsageMeter {
           providerName: providerName,
           protocol: 'anthropic',
           model: _clean(_auxiliaryModel(usage) ?? most ?? _model ?? ''),
-          session: session(),
+          session: currentSession,
+          parentSessionId: parentSessionId,
+          workerId: effectiveWorkerIdFor(currentSession),
+          workerName: workerName,
           requestClass: UsageClass.auxiliary,
           input: past.input,
           output: past.output,
@@ -650,7 +704,10 @@ class ClaudeUsageMeter {
   }
 
   UsageCall _stamp(UsageCall call) => switch (quota?.call()) {
-    final quota? when quota.isNotEmpty => call.withQuota(quota),
+    final quota? when quota.utilization.isNotEmpty => call.withQuota(
+      quota.utilization,
+      quota.resetsAt,
+    ),
     _ => call,
   };
 

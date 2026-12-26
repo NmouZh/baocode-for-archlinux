@@ -6,10 +6,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../platform/data_dir.dart';
+import '../platform/shell_command_io.dart' show windowsPowerShell;
 
 /// What [error] was: Dart's own message says only that the handshake
 /// failed, its reason in the OS error it carries ("CERTIFICATE_VERIFY_FAILED:
@@ -85,12 +87,12 @@ Future<String> _macOsCertificates() async {
   for (final keychain in keychains) {
     if (!File(keychain).existsSync()) continue;
     try {
-      final result = await Process.run('/usr/bin/security', [
+      final result = await runCommandOnProcessIsolate('/usr/bin/security', [
         'find-certificate',
         '-a',
         '-p',
         keychain,
-      ]).timeout(const Duration(seconds: 5));
+      ], timeout: const Duration(seconds: 5));
       if (result.exitCode == 0) pem.write(result.stdout);
     } on Object catch (error) {
       // Locked, or slow: the others' still are.
@@ -112,28 +114,37 @@ Future<String> _windowsCertificates() async {
       r'ForEach-Object { "-----BEGIN CERTIFICATE-----"; '
       r'[Convert]::ToBase64String($_.RawData, "InsertLineBreaks"); '
       r'"-----END CERTIFICATE-----" }';
-  final result = await Process.run('powershell.exe', [
+  final result = await runCommandOnProcessIsolate(windowsPowerShell, [
     '-NoProfile',
     '-NonInteractive',
     '-Command',
     script,
-  ]).timeout(const Duration(seconds: 10));
+  ], timeout: const Duration(seconds: 10));
   return result.exitCode == 0 ? '${result.stdout}' : '';
 }
 
 /// The system's bundle on Linux (Debian's and Red Hat's places for it,
-/// then the BSDs'), where the CAs a machine added of its own are.
+/// then the BSDs'), where the CAs a machine added of its own are; the one
+/// `SSL_CERT_FILE` names first, as OpenSSL reads it.
 Future<String> _linuxCertificates() async {
-  for (final path in const [
+  for (final path in [
+    ?Platform.environment['SSL_CERT_FILE'],
     '/etc/ssl/certs/ca-certificates.crt',
     '/etc/pki/tls/certs/ca-bundle.crt',
     '/etc/ssl/cert.pem',
   ]) {
-    final file = File(path);
-    if (file.existsSync()) return file.readAsString();
+    if (File(path).existsSync()) return readCertificateFile(path);
   }
   return '';
 }
+
+/// What the bundle at [path] says, whatever else is in it: PEM is ASCII,
+/// and bytes that are not (a certificate appended as DER, by a gateway's
+/// or a VPN's installer) are left out by [pemCertificates], not the whole
+/// file with them (#1116).
+@visibleForTesting
+Future<String> readCertificateFile(String path) async =>
+    latin1.decode(await File(path).readAsBytes());
 
 /// The certificates [pem] holds, each a block of its own.
 List<String> pemCertificates(String pem) => [

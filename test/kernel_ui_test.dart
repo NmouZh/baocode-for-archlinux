@@ -8,6 +8,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:baocode/chat/chat_screen.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/composer/composer.dart';
@@ -243,28 +244,85 @@ void main() {
       ),
     );
     session
-      ..send(const ComposerMessage(text: 'then the tests'))
+      ..send(const ComposerMessage(text: 'then the tests\nline two'))
       ..send(const ComposerMessage(text: 'and lint'))
       ..send(const ComposerMessage(text: 'and docs'));
     await tester.pump(const Duration(milliseconds: 100));
     final panel = find.byType(QueuePanel);
     expect(panel, findsOneWidget);
-    // Over the composer only: not in the conversation.
-    expect(find.textContaining('then the tests'), findsOneWidget);
+    // Over the composer only: collapsed single line initially.
     expect(
-      find.descendant(of: panel, matching: find.text('then the tests')),
+      find.descendant(
+        of: panel,
+        matching: find.text('then the tests line two'),
+      ),
       findsOneWidget,
     );
 
-    // Taken back, into the composer.
-    await tester.tap(find.text('then the tests'));
+    // Tapping the text previews the full multiline message in place without
+    // cancelling or removing it from the queue (#1172).
+    await tester.tap(
+      find.descendant(
+        of: panel,
+        matching: find.text('then the tests line two'),
+      ),
+    );
+    await tester.pump();
+    expect(cli.requests('cancel_async_message'), isEmpty);
+    expect(
+      find.descendant(
+        of: panel,
+        matching: find.text('then the tests\nline two'),
+      ),
+      findsOneWidget,
+    );
+    expect(session.queued, hasLength(3));
+
+    // Tapping again collapses the preview.
+    await tester.tap(
+      find.descendant(
+        of: panel,
+        matching: find.text('then the tests\nline two'),
+      ),
+    );
+    await tester.pump();
+    expect(
+      find.descendant(
+        of: panel,
+        matching: find.text('then the tests line two'),
+      ),
+      findsOneWidget,
+    );
+
+    // Only the pencil icon takes it back into the composer for editing.
+    await tester.tap(
+      find.descendant(of: panel, matching: find.byIcon(Codicons.edit)).first,
+    );
     await tester.pump(const Duration(milliseconds: 100));
     expect(cli.requests('cancel_async_message'), hasLength(1));
     final composer = tester.widget<MarkdownEditor>(
       find.byType(MarkdownEditor).last,
     );
-    expect(composer.controller.text, 'then the tests');
-    expect(composer.controller.selection.baseOffset, 14);
+    expect(composer.controller.text, 'then the tests\nline two');
+    expect(composer.controller.selection.baseOffset, 23);
+    expect(
+      [for (final (_, item) in session.queued) item.text],
+      ['and lint', 'and docs'],
+    );
+
+    // Resending puts the edited message back in its original slot (before
+    // "and lint"), not appended to the end (#1172).
+    session.send(const ComposerMessage(text: 'then the unit tests'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(
+      [for (final (_, item) in session.queued) item.text],
+      ['then the unit tests', 'and lint', 'and docs'],
+    );
+
+    await tester.tap(
+      find.descendant(of: panel, matching: find.byIcon(Codicons.trash)).first,
+    );
+    await tester.pump(const Duration(milliseconds: 100));
     expect(
       [for (final (_, item) in session.queued) item.text],
       ['and lint', 'and docs'],
@@ -419,6 +477,308 @@ void main() {
       [for (final (_, item) in session.queued) item.text],
       [...messages.skip(1), messages.first],
     );
+  });
+
+  testWidgets('a queued message can be marked held (待定) so it stays without auto-sending, '
+      'and resumed later', (tester) async {
+    final (:session, :cli) = await pumpScripted(
+      tester,
+      cli: FakeCli(
+        answers: {
+          'cancel_async_message': {'cancelled': true},
+        },
+      ),
+    );
+    session
+      ..send(const ComposerMessage(text: 'hold me'))
+      ..send(const ComposerMessage(text: 'auto next'));
+    await tester.pump(const Duration(milliseconds: 100));
+
+    final panel = find.byType(QueuePanel);
+    expect(panel, findsOneWidget);
+    expect(
+      [for (final (_, item) in session.queued) item.text],
+      ['hold me', 'auto next'],
+    );
+
+    // Click the Hold (pause) button on the first queued row.
+    await tester.tap(
+      find
+          .descendant(
+            of: panel,
+            matching: find.bySemanticsLabel("Hold (don't auto-send when done)"),
+          )
+          .first,
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(session.queued, hasLength(2));
+    expect(session.queued[0].$2.text, 'hold me');
+    expect(session.queued[0].$2.held, isTrue);
+    expect(session.queued[1].$2.text, 'auto next');
+    expect(session.queued[1].$2.held, isFalse);
+    expect(
+      find.descendant(of: panel, matching: find.text('Hold')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: panel, matching: find.text('1 queued · 1 on hold')),
+      findsOneWidget,
+    );
+
+    // Hold the second one too -> all held, header updates.
+    await tester.tap(
+      find
+          .descendant(
+            of: panel,
+            matching: find.bySemanticsLabel("Hold (don't auto-send when done)"),
+          )
+          .first,
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(session.queued.every((e) => e.$2.held), isTrue);
+    expect(
+      find.descendant(
+        of: panel,
+        matching: find.text("2 on hold · won't auto-send"),
+      ),
+      findsOneWidget,
+    );
+
+    // End the running turn -> held prompts stay docked and are not sent.
+    final usersBeforeEnd = cli.users.length;
+    cli.push({'type': 'result', 'is_error': false});
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(session.isStreaming, isFalse);
+    expect(cli.users.length, usersBeforeEnd);
+    expect(session.queued, hasLength(2));
+    expect(panel, findsOneWidget);
+
+    // Remove the second held item while idle.
+    await tester.tap(
+      find.descendant(of: panel, matching: find.byIcon(Codicons.trash)).last,
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(session.queued, hasLength(1));
+    expect(session.queued.single.$2.text, 'hold me');
+
+    // Resume the remaining held item while idle -> sends immediately.
+    await tester.tap(
+      find.descendant(of: panel, matching: find.byIcon(Codicons.play)).first,
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(session.queued, isEmpty);
+    expect(session.isStreaming, isTrue);
+    expect(cli.users.length, usersBeforeEnd + 1);
+  });
+
+  testWidgets(
+    'resending queued items keeps held slots anchored and preserves metadata',
+    (tester) async {
+      final (:session, :cli) = await pumpScripted(
+        tester,
+        cli: FakeCli(
+          answers: {
+            'cancel_async_message': {'cancelled': true},
+          },
+        ),
+      );
+      session
+        ..send(
+          const ComposerMessage(text: 'live A'),
+          notes: const ['<system-reminder>note A</system-reminder>'],
+        )
+        ..send(const ComposerMessage(text: 'hold B'))
+        ..send(
+          const ComposerMessage(text: 'live C'),
+          notes: const ['<system-reminder>note C</system-reminder>'],
+        );
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final idB = session.queued[1].$1;
+      final idC = session.queued[2].$1;
+
+      // Hold the middle item B so visual order is [live A, hold B, live C].
+      final heldB = await session.setQueuedHeld(idB, held: true);
+      expect(heldB, idB);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        [for (final (_, item) in session.queued) (item.text, item.held)],
+        [('live A', false), ('hold B', true), ('live C', false)],
+      );
+
+      // Move live C ahead of live A (index 0): triggers kernel _resendQueued.
+      session.moveQueued(idC, 0);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // Visual order must be [live C, live A, hold B] — hold B must NOT jump
+      // ahead of the resent live items.
+      expect(
+        [for (final (_, item) in session.queued) (item.text, item.held)],
+        [('live C', false), ('live A', false), ('hold B', true)],
+      );
+
+      // Holding and resuming the resent live C must still preserve its notes.
+      final newIdC = session.queued[0].$1;
+      expect(newIdC, isNot(idC));
+      final heldC = await session.setQueuedHeld(newIdC, held: true);
+      expect(heldC, newIdC);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final resumedC = await session.setQueuedHeld(newIdC, held: false);
+      expect(resumedC, isNotNull);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final sentC = cli.users.last;
+      final contentC = ((sentC['message'] as Map)['content'] as List)
+          .whereType<Map>()
+          .map((part) => part['text'] as String? ?? '')
+          .join('\n');
+      expect(contentC, contains('live C'));
+      expect(contentC, contains('<system-reminder>note C</system-reminder>'));
+    },
+  );
+
+  testWidgets(
+    'sendQueuedNow on a held item interrupts and jumps ahead of active items '
+    'in afterTurn mode',
+    (tester) async {
+      final (:session, :cli) = await pumpScripted(
+        tester,
+        cli: FakeCli(
+          answers: {
+            'cancel_async_message': {'cancelled': true},
+          },
+        ),
+      );
+      session
+        ..send(const ComposerMessage(text: 'active A'))
+        ..send(const ComposerMessage(text: 'held B'));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final idA = session.queued[0].$1;
+      final idB = session.queued[1].$1;
+      expect(await session.setQueuedHeld(idB, held: true), idB);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        [for (final (_, item) in session.queued) (item.text, item.held)],
+        [('active A', false), ('held B', true)],
+      );
+
+      final interruptsBefore = cli.requests('interrupt').length;
+      session.sendQueuedNow(idB);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // active A must be cancelled from the CLI, the running turn interrupted,
+      // and held B sent ahead of active A instead of waiting behind it.
+      expect(
+        cli.requests('cancel_async_message').map((r) => r['message_uuid']),
+        contains(idA),
+      );
+      expect(cli.requests('interrupt').length, interruptsBefore + 1);
+      expect(
+        [for (final (_, item) in session.queued) (item.text, item.held)],
+        [('held B', false), ('active A', false)],
+      );
+      final lastContent =
+          ((cli.users.last['message'] as Map)['content'] as List)
+              .whereType<Map>()
+              .map((part) => part['text'] as String? ?? '')
+              .join('\n');
+      expect(lastContent, contains('held B'));
+
+      // Old held id resolves via alias to the resent live item.
+      expect(await session.setQueuedHeld(idB, held: true), isNotNull);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(session.queued[0].$2.text, 'held B');
+      expect(session.queued[0].$2.held, isTrue);
+    },
+  );
+
+  testWidgets(
+    'partial cancel failure during resend keeps session.queued aligned with '
+    'kernel order',
+    (tester) async {
+      final (:session, :cli) = await pumpScripted(
+        tester,
+        cli: FakeCli(
+          answers: {
+            'cancel_async_message': {'cancelled': false},
+          },
+        ),
+      );
+      session
+        ..send(const ComposerMessage(text: 'stuck A'))
+        ..send(const ComposerMessage(text: 'movable B'));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final idA = session.queued[0].$1;
+      final idB = session.queued[1].$1;
+
+      // Attempt to move B ahead of A: A fails to cancel in the CLI so only B
+      // is cancelled/resent (turns.length == 1). QueueReordered must emit the
+      // full kernel order [idA, newIdB] and roll back the optimistic swap.
+      session.moveQueued(idB, 0);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(
+        [for (final (id, item) in session.queued) (id == idA, item.text)],
+        [(true, 'stuck A'), (false, 'movable B')],
+      );
+    },
+  );
+
+  testWidgets('sendQueuedNow keeps a held message when canSend is false', (
+    tester,
+  ) async {
+    final cli = FakeCli(
+      answers: {
+        'cancel_async_message': {'cancelled': true},
+      },
+    );
+    late final KernelDescriptor descriptor;
+    descriptor = KernelDescriptor(
+      id: 'claude-code',
+      label: 'Claude Code',
+      icon: Icons.auto_awesome_rounded,
+      description: '',
+      create: (context) =>
+          ClaudeCodeKernel(descriptor, context, start: (_) async => cli),
+    );
+    final session = _ToggleCanSendSession(
+      kernel: descriptor,
+      kernels: [descriptor],
+    );
+    addTearDown(session.dispose);
+
+    session
+      ..send(const ComposerMessage(text: 'turn 1'))
+      ..send(const ComposerMessage(text: 'keep me held'));
+    await tester.pump(const Duration(milliseconds: 50));
+
+    final id = session.queued.single.$1;
+    expect(await session.setQueuedHeld(id, held: true), id);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(session.queued.single.$2.held, isTrue);
+
+    // Sending is temporarily disallowed -> sendQueuedNow must keep the item.
+    session.allowSend = false;
+    session.sendQueuedNow(id);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(session.queued, hasLength(1));
+    expect(session.queued.single.$1, id);
+    expect(session.queued.single.$2.text, 'keep me held');
+    expect(session.queued.single.$2.held, isTrue);
+
+    // Once sending is allowed again, sendQueuedNow takes it out of held
+    // and sends it immediately to the kernel.
+    final sentBefore = cli.users.length;
+    session.allowSend = true;
+    session.sendQueuedNow(id);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(cli.users.length, greaterThan(sentBefore));
+    expect(session.queued.every((e) => e.$1 != id && !e.$2.held), isTrue);
+    await tester.pump(const Duration(milliseconds: 300));
   });
 
   testWidgets('an earlier conversation says it is loading until it is read', (
@@ -789,10 +1149,208 @@ void main() {
     );
   });
 
-  testWidgets('after a turn, its suggested replies show over the composer: '
-      'Tab takes the first, a click puts one in, a double click sends it', (
+  testWidgets(
+    'a plan written is not opened automatically while the chat is '
+    'offstage or followPlan is false, while clicking its card still opens it',
+    (tester) async {
+      final cli = FakeCli();
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (context) =>
+            ClaudeCodeKernel(descriptor, context, start: (_) async => cli),
+      );
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        historyCount: 0,
+        kernelContext: const KernelContext(cwd: '/p'),
+        openReview: (root, {session}) async => null,
+      );
+      addTearDown(session.dispose);
+      final opened = <FileOpenRequest>[];
+      var allowFollow = false;
+      var ticking = false;
+      late StateSetter rebuild;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: StatefulBuilder(
+            builder: (context, setState) {
+              rebuild = setState;
+              return TickerMode(
+                enabled: ticking,
+                child: ChatScreen(
+                  session: session,
+                  fileLinks: FileLinkTarget(open: opened.add),
+                  followPlan: () => allowFollow,
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      session.send(const ComposerMessage(text: 'plan the input box'));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      const plan = '/home/me/.claude/plans/tall-input.md';
+      void write(String id) {
+        cli
+          ..push({
+            'type': 'assistant',
+            'parent_tool_use_id': null,
+            'message': {
+              'role': 'assistant',
+              'content': [
+                {
+                  'type': 'tool_use',
+                  'id': id,
+                  'name': 'Write',
+                  'input': {
+                    'file_path': plan,
+                    'content': '# Grow the input\n\nLet it grow with its text.',
+                  },
+                },
+              ],
+            },
+          })
+          ..push({
+            'type': 'user',
+            'parent_tool_use_id': null,
+            'message': {
+              'role': 'user',
+              'content': [
+                {'type': 'tool_result', 'tool_use_id': id, 'content': 'ok'},
+              ],
+            },
+            'tool_use_result': {'type': 'create', 'filePath': plan},
+          });
+      }
+
+      // Offstage and followPlan false: does not auto-open.
+      write('w1');
+      await tester.pump();
+      expect(opened, isEmpty);
+
+      // Onstage, but followPlan false (e.g. background window): does not auto-open.
+      rebuild(() => ticking = true);
+      await tester.pump();
+      write('w2');
+      await tester.pump();
+      expect(opened, isEmpty);
+
+      // Clicking the PlanCard still opens it explicitly.
+      await tester.tap(find.byType(PlanCard));
+      expect(opened.map((r) => r.path), [plan]);
+
+      // Offstage again even with followPlan true: does not auto-open.
+      rebuild(() {
+        allowFollow = true;
+        ticking = false;
+      });
+      await tester.pump();
+      write('w3');
+      await tester.pump();
+      expect(opened, hasLength(1));
+
+      // Both onstage and followPlan true: auto-opens.
+      rebuild(() => ticking = true);
+      await tester.pump();
+      write('w4');
+      await tester.pump();
+      expect(opened.map((r) => r.path), [plan, plan]);
+      cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await tester.pump(const Duration(milliseconds: 300));
+    },
+  );
+
+  testWidgets('normalizes legacy slashed-drive Windows plan paths when opening', (
     tester,
   ) async {
+    final cli = FakeCli();
+    late final KernelDescriptor descriptor;
+    descriptor = KernelDescriptor(
+      id: 'claude-code',
+      label: 'Claude Code',
+      icon: Icons.auto_awesome_rounded,
+      description: '',
+      create: (context) =>
+          ClaudeCodeKernel(descriptor, context, start: (_) async => cli),
+    );
+    final session = ChatSession(
+      kernel: descriptor,
+      kernels: [descriptor],
+      historyCount: 0,
+      kernelContext: const KernelContext(cwd: r'E:\work\app'),
+      openReview: (root, {session}) async => null,
+    );
+    addTearDown(session.dispose);
+    final opened = <FileOpenRequest>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: ChatScreen(
+          session: session,
+          fileLinks: FileLinkTarget(open: opened.add, paths: p.windows),
+        ),
+      ),
+    );
+    await tester.pump();
+    session.send(const ComposerMessage(text: 'plan the refund flow'));
+    await tester.pump(const Duration(milliseconds: 100));
+
+    const rawPlan =
+        '/E:/Data/BaoCode/antigravity/home/antigravity-cli/brain/s1/implementation_plan.md';
+    const normalizedPlan =
+        r'E:\Data\BaoCode\antigravity\home\antigravity-cli\brain\s1\implementation_plan.md';
+    cli
+      ..push({
+        'type': 'assistant',
+        'parent_tool_use_id': null,
+        'message': {
+          'role': 'assistant',
+          'content': [
+            {
+              'type': 'tool_use',
+              'id': 'w1',
+              'name': 'Write',
+              'input': {
+                'file_path': rawPlan,
+                'content': '# Refund plan\n\nDetails.',
+              },
+            },
+          ],
+        },
+      })
+      ..push({
+        'type': 'user',
+        'parent_tool_use_id': null,
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'tool_result', 'tool_use_id': 'w1', 'content': 'ok'},
+          ],
+        },
+        'tool_use_result': {'type': 'create', 'filePath': rawPlan},
+      });
+    await tester.pump();
+    expect(opened.map((r) => r.path), [normalizedPlan]);
+    expect(opened.single.plan, isTrue);
+
+    await tester.tap(find.byType(PlanCard));
+    expect(opened.map((r) => r.path), [normalizedPlan, normalizedPlan]);
+
+    cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+    await tester.pump(const Duration(milliseconds: 300));
+  });
+
+  testWidgets('after a turn, its suggested replies show over the composer: '
+      'Tab takes the first, a click puts one in, ⌘ more, a double click '
+      'sends one', (tester) async {
     final session = await pumpSession(tester, MockKernels.claudeCode);
     session.send(const ComposerMessage(text: '把输入框改成随内容增高'));
     await tester.pump();
@@ -809,6 +1367,10 @@ void main() {
       // Never their tags, while written.
       expect(
         find.textContaining(ReplySuggestions.tag, findRichText: true),
+        findsNothing,
+      );
+      expect(
+        find.textContaining(ReplySuggestions.buttonTag, findRichText: true),
         findsNothing,
       );
       await tester.pump(const Duration(milliseconds: 100));
@@ -829,6 +1391,10 @@ void main() {
     );
     expect(
       find.textContaining(ReplySuggestions.tag, findRichText: true),
+      findsNothing,
+    );
+    expect(
+      find.textContaining(ReplySuggestions.buttonTag, findRichText: true),
       findsNothing,
     );
 
@@ -858,13 +1424,79 @@ void main() {
     // At once, not once it is no double click.
     await tester.pump();
     expect(editor.controller.text, MockScript.suggestions[1]);
-    // The bar kept for a second click till then; gone after.
-    expect(bar, findsOneWidget);
+    // The bar kept while the composer holds just it, it picked there.
     await tester.pump(kDoubleTapTimeout);
+    await tester.pump();
+    expect(bar, findsOneWidget);
+    expect(tester.widget<ReplySuggestionBar>(bar).picked, [
+      MockScript.suggestions[1],
+    ]);
+    expect(session.isStreaming, isFalse);
+
+    // ⌘ held, for the system too: another put in beside it, on a line of
+    // its own, as clicked.
+    final window = const MethodChannel('baocode/window');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      window,
+      (call) async => call.method == 'heldModifiers'
+          ? {'shift': false, 'control': false, 'alt': false, 'meta': true}
+          : null,
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        window,
+        null,
+      ),
+    );
+    Future<void> metaTap(String said) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.tap(
+        find.descendant(
+          of: bar,
+          matching: find.textContaining(said, findRichText: true),
+        ),
+      );
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pump();
+    }
+
+    await metaTap(MockScript.suggestions[0]);
+    expect(
+      editor.controller.text,
+      '${MockScript.suggestions[1]}\n${MockScript.suggestions[0]}',
+    );
+    // Clicked again so, not sent as a double click: taken out.
+    await metaTap(MockScript.suggestions[0]);
+    expect(session.isStreaming, isFalse);
+    expect(editor.controller.text, MockScript.suggestions[1]);
+    await tester.pump(kDoubleTapTimeout);
+    await metaTap(MockScript.suggestions[2]);
+    expect(tester.widget<ReplySuggestionBar>(bar).picked, [
+      MockScript.suggestions[1],
+      MockScript.suggestions[2],
+    ]);
+    // A click without it: that one alone, in place of them.
+    await tester.pump(kDoubleTapTimeout);
+    await tester.tap(
+      find.descendant(
+        of: bar,
+        matching: find.textContaining(
+          MockScript.suggestions[0],
+          findRichText: true,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(editor.controller.text, MockScript.suggestions[0]);
+    // Something typed after: gone, once faded.
+    editor.controller.replace(
+      editor.controller.length,
+      editor.controller.length,
+      '，然后',
+    );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
     expect(bar, findsNothing);
-    expect(session.isStreaming, isFalse);
 
     // A double click sends it as it is.
     editor.controller.replace(0, editor.controller.length, '');
@@ -994,6 +1626,34 @@ void main() {
     expect(find.text('Disabled'), findsOneWidget);
     expect(find.byType(Switch), findsNothing);
     expect(session.mcpServers!.first.status, McpServerStatus.disabled);
+  });
+
+  testWidgets('the MCP servers panel opens with /mcp', (tester) async {
+    final session = await pumpSession(tester, MockKernels.claudeCode);
+    session.refreshMcpServers();
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+
+    await tester.tap(find.byType(MarkdownEditor).last);
+    final editor = tester.widget<MarkdownEditor>(
+      find.byType(MarkdownEditor).last,
+    );
+    editor.controller.text = '/mcp ';
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(find.byType(McpServersPanel), findsOneWidget);
+    expect(find.text('1 of 3 connected'), findsOneWidget);
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(McpServersPanel),
+        matching: find.byIcon(Icons.close_rounded),
+      ),
+    );
+    await tester.pump();
+    expect(find.byType(McpServersPanel), findsNothing);
   });
 
   testWidgets('images sent show in the message', (tester) async {
@@ -2050,3 +2710,12 @@ final _inBackground = find.byWidgetPredicate(
   (widget) =>
       widget is IdeHover && widget.message == 'Running in the background',
 );
+
+class _ToggleCanSendSession extends ChatSession {
+  _ToggleCanSendSession({required super.kernel, required super.kernels});
+
+  bool allowSend = true;
+
+  @override
+  bool get canSend => allowSend;
+}

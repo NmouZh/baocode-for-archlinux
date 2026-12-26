@@ -14,15 +14,17 @@ import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../tips/welcome_dialog.dart';
+import 'model_display_name.dart' show resolvedProviderModelLabel;
 import 'model_provider.dart';
 import 'model_providers.dart';
 
 /// What a session with no model to run on offers (BaoCode's own core, no
 /// upstream turned on): what an upstream is, three lines (any upstream, the
 /// keys kept here, switched any time), and the one thing to do: adding one,
-/// in Settings → Models, the welcome left under it. Done there, the step
-/// says the model new conversations start on. The settings opened by
-/// [openSettings], else by the [SettingsOpener] above [context].
+/// in Settings → Models, closing the welcome first. If a model is already set
+/// up while it is open, the step says the model new conversations start on.
+/// The settings opened by [openSettings], else by the [SettingsOpener] above
+/// [context].
 Future<void> showModelWelcome(
   BuildContext context, {
   ModelProviders? providers,
@@ -41,6 +43,7 @@ Future<void> showModelWelcome(
           : () async {
               final id = await ModelsSettingsPage.addUpstream(store, name);
               ModelsSettingsPage.reveal.value = id;
+              if (context.mounted) Navigator.pop(context);
               open(SettingsSection.models);
             },
     ),
@@ -195,7 +198,8 @@ class _ModelWelcomeState extends State<ModelWelcome>
             text: switch (ready) {
               (final ModelProvider provider, final ProviderModel model) =>
                 l10n.modelWelcomeReady(
-                  '${provider.name} · ${provider.labelOf(model)}',
+                  '${provider.name} · '
+                  '${resolvedProviderModelLabel(provider, model)}',
                 ),
               null => l10n.modelWelcomeStep,
             },

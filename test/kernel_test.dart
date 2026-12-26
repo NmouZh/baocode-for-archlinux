@@ -1,14 +1,21 @@
 import 'dart:async';
 import 'dart:convert';
+
+import 'package:baocode/chat/widgets/web_step_icons.dart';
+
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart' show ChangeNotifier, Icons;
 import 'package:flutter_test/flutter_test.dart';
+
+import 'kernel/fake_antigravity_plugin_manager.dart';
+
 import 'package:bao_remote/claude.dart'
     show ClaudeHistoryPage, ClaudeNotInstalled;
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/compaction_text.dart';
+import 'package:baocode/chat/step_folds.dart';
 import 'package:baocode/l10n/app_localizations_zh.dart';
 import 'package:baocode/chat/widgets/agent_step.dart' show AgentStep;
 import 'package:baocode/models/model_provider.dart' show ModelProvider;
@@ -29,6 +36,7 @@ import 'package:baocode/kernel/claude_code/turn_stats.dart';
 import 'package:baocode/kernel/codex/codex_kernel.dart';
 import 'package:baocode/kernel/codex/codex_transport.dart';
 import 'package:baocode/kernel/commit_attribution.dart';
+import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/kernel/extension_switches.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
@@ -191,6 +199,34 @@ class FakeCli implements ClaudeCodeTransport {
   Future<void> get exited async {}
 }
 
+/// A CLI that delays the response to `rewind_conversation` until [gate] fires.
+class _GatedRewindCli extends FakeCli {
+  _GatedRewindCli(this.gate);
+
+  final Completer<Map<String, Object?>> gate;
+
+  @override
+  void write(Map<String, Object?> message) {
+    if (message['type'] == 'control_request' &&
+        (message['request'] as Map)['subtype'] == 'rewind_conversation') {
+      written.add(message);
+      final reqId = message['request_id'];
+      gate.future.then((payload) {
+        push({
+          'type': 'control_response',
+          'response': {
+            'subtype': 'success',
+            'request_id': reqId,
+            'response': payload,
+          },
+        });
+      });
+      return;
+    }
+    super.write(message);
+  }
+}
+
 /// A CLI whose answers to `get_usage` are [replies], in turn (the last
 /// one again once they run out).
 class _UsageCli extends FakeCli {
@@ -275,6 +311,8 @@ List<String> shown(Transcript transcript) => [
         'diff: $fileName +${lines.length}',
       AgentItem(:final description) => 'agent: $description',
       NoticeItem(:final kind, :final text) => 'notice ${kind.name}: $text',
+      KernelSwitchItem(:final fromKernel, :final toKernel) =>
+        'switch: $fromKernel -> $toKernel',
       PlanItem(:final round, :final status, :final writes) =>
         'plan v$round ${status.name} ×$writes',
       LiveStatusItem(:final label) => 'status: $label',
@@ -654,6 +692,61 @@ void main() {
       // It says it in words of its own: "Said …".
       expect(items.map((item) => item.label), everyElement(isNull));
       expect(toolVerb(ToolKind.message), 'Said');
+    });
+
+    test("a web search's long result keeps its Links line whole", () {
+      final transcript = Transcript();
+      var seq = 0;
+      final translator = ClaudeTranslator(
+        emit: transcript.apply,
+        nextSeq: () => ++seq,
+      )..turnId = '11111111-1111-4111-8111-111111111111';
+      // Fifteen results with long redirect URLs: the list alone runs past
+      // the 2000 characters an output is cut to.
+      final links = jsonEncode([
+        for (var i = 0; i < 15; i++)
+          {
+            'title': 'Result $i',
+            'url': 'https://site$i.example/go/${'x' * 180}',
+          },
+      ]);
+      final result =
+          'Web search results for query: "q"\n\nLinks: $links\n\n'
+          '${'Summary line.\n' * 200}';
+      translator
+        ..translate({
+          'type': 'assistant',
+          'parent_tool_use_id': null,
+          'message': {
+            'id': 'msg-w1',
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 'w1',
+                'name': 'WebSearch',
+                'input': {'query': 'q'},
+              },
+            ],
+          },
+        })
+        ..translate({
+          'type': 'user',
+          'parent_tool_use_id': null,
+          'message': {
+            'role': 'user',
+            'content': [
+              {'type': 'tool_result', 'tool_use_id': 'w1', 'content': result},
+            ],
+          },
+        });
+      final item = [
+        for (var i = 0; i < transcript.length; i++) transcript.itemAt(i),
+      ].whereType<ToolCallItem>().single;
+      expect(item.output, contains('Links: $links'));
+      expect(item.output, endsWith(links));
+      expect(item.output!.length, lessThan(result.length));
+      expect(webSearchResultSites(item.output), hasLength(15));
     });
 
     test('todos written read as a step: the list its text', () {
@@ -1049,6 +1142,55 @@ void main() {
         ]);
         expect(card(transcript).status, CommandStatus.succeeded);
         expect(card(transcript).children, hasLength(2));
+      });
+
+      test('run from a slash command, read as it goes: its lines in its '
+          'card while it works, not shown again once done (#1131)', () {
+        final transcript = Transcript();
+        var seq = 0;
+        final told = <String>[];
+        final translator =
+            ClaudeTranslator(emit: transcript.apply, nextSeq: () => ++seq)
+              ..turnId = '11111111-1111-4111-8111-111111111111'
+              ..onForkedCommand = ((command) => told.add('start $command'))
+              ..onForkedCommandEnded = ((command) => told.add('end $command'));
+        translator.translate(started('a4'));
+        expect(told, ['start forked-command-count-lines']);
+
+        // As the subagent's transcript has them: no parent of the CLI's.
+        Map<String, Object?> line(String uuid, String text) => {
+          'type': 'assistant',
+          'uuid': uuid,
+          'isSidechain': true,
+          'message': {
+            'id': 'msg-$uuid',
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': text},
+            ],
+          },
+        };
+        translator.forkedLine(
+          'forked-command-count-lines',
+          line('u1', 'Counting'),
+        );
+        expect(card(transcript).status, CommandStatus.running);
+        expect(card(transcript).children, hasLength(1));
+        translator.forkedLine('forked-command-count-lines', line('u2', '7'));
+        expect(card(transcript).children, hasLength(2));
+
+        translator.translate(ended('a4'));
+        expect(told.last, 'end forked-command-count-lines');
+        translator
+          ..translate(said('forked-command-count-lines', 'Counting'))
+          ..translate(said('forked-command-count-lines', '7'))
+          ..translate(said(null, 'a.py has 7 lines.'));
+        expect(card(transcript).status, CommandStatus.succeeded);
+        expect(card(transcript).children, hasLength(2));
+        expect(shown(transcript), [
+          'agent: /count-lines',
+          'text: a.py has 7 lines.',
+        ]);
       });
 
       test(
@@ -1460,6 +1602,401 @@ void main() {
       final decoded =
           ChatCodec.decode(ChatCodec.encode(messages.first)) as UserMessageItem;
       expect(decoded.fromAgent, 'Count entries');
+    });
+
+    test('teammate messages and queued notifications preserve prior summary '
+        'replies from folding (#709)', () {
+      // 1. Live streaming: end_turn summary followed by hidden teammate
+      // notification and a SendMessage follow-up turn.
+      final live = Transcript();
+      var liveSeq = 0;
+      final liveTx = ClaudeTranslator(
+        emit: live.apply,
+        nextSeq: () => ++liveSeq,
+      );
+      live.apply(TurnStarted(++liveSeq, 'u1'));
+      live.apply(
+        ItemUpserted(++liveSeq, 'u1', const UserMessageItem(text: 'Start')),
+      );
+      liveTx
+        ..translate({
+          'type': 'assistant',
+          'uuid': 'a-call1',
+          'parent_tool_use_id': null,
+          'message': {
+            'id': 'msg-1',
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': 'Checking files.'},
+              {
+                'type': 'tool_use',
+                'id': 'tc1',
+                'name': 'Read',
+                'input': {'file_path': '/p/a.dart'},
+              },
+            ],
+          },
+        })
+        ..translate({
+          'type': 'user',
+          'parent_tool_use_id': null,
+          'message': {
+            'role': 'user',
+            'content': [
+              {'type': 'tool_result', 'tool_use_id': 'tc1', 'content': 'ok'},
+            ],
+          },
+        })
+        ..translate({
+          'type': 'stream_event',
+          'parent_tool_use_id': null,
+          'event': {
+            'type': 'message_start',
+            'message': {'id': 'msg-2', 'role': 'assistant', 'usage': {}},
+          },
+        })
+        ..translate({
+          'type': 'assistant',
+          'uuid': 'a-summary',
+          'parent_tool_use_id': null,
+          'message': {
+            'id': 'msg-2',
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': 'Summary for the user.'},
+            ],
+          },
+        })
+        ..translate({
+          'type': 'stream_event',
+          'parent_tool_use_id': null,
+          'event': {
+            'type': 'message_delta',
+            'delta': {'stop_reason': 'end_turn'},
+            'usage': {},
+          },
+        })
+        ..translate({
+          'type': 'stream_event',
+          'parent_tool_use_id': null,
+          'event': {'type': 'message_stop'},
+        });
+      live.apply(
+        TurnEnded(++liveSeq, 'u1', worked: const Duration(seconds: 20)),
+      );
+      // Queued hidden teammate protocol notification triggers follow-up turn.
+      liveTx
+        ..translate({
+          'type': 'user',
+          'uuid': 'tm-idle',
+          'parent_tool_use_id': null,
+          'message': {
+            'role': 'user',
+            'content':
+                '<teammate-message teammate_id="researcher" color="blue">\n'
+                '{"type":"idle_notification","from":"researcher"}\n'
+                '</teammate-message>',
+          },
+        })
+        ..translate({
+          'type': 'assistant',
+          'uuid': 'a-reply-call',
+          'parent_tool_use_id': null,
+          'message': {
+            'id': 'msg-3',
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 'tc2',
+                'name': 'SendMessage',
+                'input': {'to': 'researcher', 'message': 'Thanks!'},
+              },
+            ],
+          },
+        })
+        ..translate({
+          'type': 'assistant',
+          'uuid': 'a-follow',
+          'parent_tool_use_id': null,
+          'message': {
+            'id': 'msg-4',
+            'role': 'assistant',
+            'stop_reason': 'end_turn',
+            'content': [
+              {'type': 'text', 'text': 'Replied to researcher.'},
+            ],
+          },
+        });
+      final liveItems = [for (var i = 0; i < live.length; i++) live.itemAt(i)];
+      // No raw JSON bubble for idle_notification.
+      expect(liveItems.whereType<UserMessageItem>().map((m) => m.text), [
+        'Start',
+      ]);
+      final summaryIdx = liveItems.indexWhere(
+        (item) =>
+            item is AssistantTextItem && item.text == 'Summary for the user.',
+      );
+      final commentaryIdx = liveItems.indexWhere(
+        (item) => item is AssistantTextItem && item.text == 'Checking files.',
+      );
+      expect(
+        (liveItems[commentaryIdx] as AssistantTextItem).finalReply,
+        isFalse,
+      );
+      expect((liveItems[summaryIdx] as AssistantTextItem).finalReply, isTrue);
+      final liveFolds = StepFolds.of(
+        liveItems.length,
+        (i) => liveItems[i],
+        live: false,
+      );
+      expect(liveFolds.workAt(commentaryIdx), isNotNull);
+      expect(liveFolds.workAt(summaryIdx), isNull);
+      expect(
+        liveFolds.rowAt(summaryIdx, liveItems[summaryIdx], (_) => false).item,
+        isTrue,
+      );
+
+      // 2. Non-protocol <teammate-message> renders as an AgentMessageCard
+      // (UserMessageItem with fromAgent) and marks prior summary finalReply.
+      final team = Transcript();
+      var teamSeq = 0;
+      final teamTx = ClaudeTranslator(
+        emit: team.apply,
+        nextSeq: () => ++teamSeq,
+      )..replaying = true;
+      teamTx
+        ..translate({
+          'type': 'user',
+          'uuid': 'p1',
+          'timestamp': '2026-11-29T10:00:00Z',
+          'parent_tool_use_id': null,
+          'message': {'role': 'user', 'content': 'Audit auth'},
+        })
+        ..translate({
+          'type': 'assistant',
+          'uuid': 'a1',
+          'timestamp': '2026-11-29T10:00:05Z',
+          'parent_tool_use_id': null,
+          'message': {
+            'id': 'm1',
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 'r1',
+                'name': 'Read',
+                'input': {'file_path': '/p/a.dart'},
+              },
+              {
+                'type': 'tool_use',
+                'id': 'r2',
+                'name': 'Read',
+                'input': {'file_path': '/p/b.dart'},
+              },
+            ],
+          },
+        })
+        ..translate({
+          'type': 'assistant',
+          'uuid': 'a2',
+          'timestamp': '2026-11-29T10:00:10Z',
+          'parent_tool_use_id': null,
+          'message': {
+            'id': 'm2',
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': 'Initial summary.'},
+            ],
+          },
+        })
+        ..translate({
+          'type': 'user',
+          'uuid': 'tm1',
+          'timestamp': '2026-11-29T10:00:12Z',
+          'parent_tool_use_id': null,
+          'message': {
+            'role': 'user',
+            'content':
+                '<teammate-message teammate_id="researcher" color="blue" summary="Done">\n'
+                'Found 2 auth issues.\n'
+                '</teammate-message>',
+          },
+        })
+        ..translate({
+          'type': 'assistant',
+          'uuid': 'a3',
+          'timestamp': '2026-11-29T10:00:15Z',
+          'parent_tool_use_id': null,
+          'message': {
+            'id': 'm3',
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 's1',
+                'name': 'SendMessage',
+                'input': {'to': 'researcher', 'message': 'Fix both'},
+              },
+            ],
+          },
+        })
+        ..translate({
+          'type': 'assistant',
+          'uuid': 'a4',
+          'timestamp': '2026-11-29T10:00:18Z',
+          'parent_tool_use_id': null,
+          'message': {
+            'id': 'm4',
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': 'Asked researcher to fix both.'},
+            ],
+          },
+        })
+        ..endReplay();
+      final teamItems = [for (var i = 0; i < team.length; i++) team.itemAt(i)];
+      final agentCards = [
+        for (final item in teamItems)
+          if (item case UserMessageItem(fromAgent: final from?))
+            (from, item.text),
+      ];
+      expect(agentCards, [('researcher', 'Found 2 auth issues.')]);
+      final teamSummary = teamItems.whereType<AssistantTextItem>().first;
+      expect(teamSummary.text, 'Initial summary.');
+      expect(teamSummary.finalReply, isTrue);
+
+      // 3. Replayed hidden <teammate-message> (no UserMessageItem emitted)
+      // also preserves the earlier summary from being folded into turn work.
+      final replay = Transcript();
+      var replaySeq = 0;
+      final replayTx = ClaudeTranslator(
+        emit: replay.apply,
+        nextSeq: () => ++replaySeq,
+      )..replaying = true;
+      replayTx
+        ..translate({
+          'type': 'user',
+          'uuid': 'p1',
+          'timestamp': '2026-11-29T10:00:00Z',
+          'parent_tool_use_id': null,
+          'message': {'role': 'user', 'content': 'Run task'},
+        })
+        ..translate({
+          'type': 'assistant',
+          'uuid': 'a1',
+          'timestamp': '2026-11-29T10:00:05Z',
+          'parent_tool_use_id': null,
+          'message': {
+            'id': 'm1',
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 'r1',
+                'name': 'Read',
+                'input': {'file_path': '/p/a.dart'},
+              },
+              {
+                'type': 'tool_use',
+                'id': 'r2',
+                'name': 'Read',
+                'input': {'file_path': '/p/b.dart'},
+              },
+            ],
+          },
+        })
+        ..translate({
+          'type': 'assistant',
+          'uuid': 'a2',
+          'timestamp': '2026-11-29T10:00:10Z',
+          'parent_tool_use_id': null,
+          'message': {
+            'id': 'm2',
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': 'Earlier summary.'},
+            ],
+          },
+        })
+        ..translate({
+          'type': 'user',
+          'uuid': 'tm-idle-replay',
+          'timestamp': '2026-11-29T10:00:12Z',
+          'parent_tool_use_id': null,
+          'message': {
+            'role': 'user',
+            'content':
+                '<teammate-message teammate_id="researcher" color="blue">\n'
+                '{"type":"idle_notification","from":"researcher"}\n'
+                '</teammate-message>',
+          },
+        })
+        ..translate({
+          'type': 'assistant',
+          'uuid': 'a3',
+          'timestamp': '2026-11-29T10:00:15Z',
+          'parent_tool_use_id': null,
+          'message': {
+            'id': 'm3',
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 's1',
+                'name': 'SendMessage',
+                'input': {'to': 'a1', 'message': 'Continue'},
+              },
+            ],
+          },
+        })
+        ..translate({
+          'type': 'assistant',
+          'uuid': 'a4',
+          'timestamp': '2026-11-29T10:00:18Z',
+          'parent_tool_use_id': null,
+          'message': {
+            'id': 'm4',
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': 'Follow-up done.'},
+            ],
+          },
+        })
+        ..endReplay();
+      final replayItems = [
+        for (var i = 0; i < replay.length; i++) replay.itemAt(i),
+      ];
+      final replaySummaryIdx = replayItems.indexWhere(
+        (item) => item is AssistantTextItem && item.text == 'Earlier summary.',
+      );
+      expect(
+        (replayItems[replaySummaryIdx] as AssistantTextItem).finalReply,
+        isTrue,
+      );
+      final replayFolds = StepFolds.of(
+        replayItems.length,
+        (i) => replayItems[i],
+        live: false,
+      );
+      expect(replayFolds.workAt(replaySummaryIdx), isNull);
+      expect(
+        replayFolds
+            .rowAt(
+              replaySummaryIdx,
+              replayItems[replaySummaryIdx],
+              (_) => false,
+            )
+            .item,
+        isTrue,
+      );
+
+      // 4. ChatCodec preserves finalReply over mobile link.
+      final encoded = ChatCodec.encode(
+        const AssistantTextItem('Summary', finalReply: true),
+      );
+      final decodedText = ChatCodec.decode(encoded) as AssistantTextItem;
+      expect(decodedText.finalReply, isTrue);
     });
 
     test("a Windows path's file shows by its name", () {
@@ -2063,6 +2600,116 @@ void main() {
         expect(transcript.length, 1);
         expect((transcript.itemAt(0) as AssistantTextItem).text, '\nHi there');
       });
+
+      test('repeated message ids across replies do not overwrite earlier '
+          'items', () {
+        event({
+          'type': 'message_start',
+          'message': {'id': 'resp_0'},
+        });
+        streamText('resp_0', 0, 'Checking file');
+        event({
+          'type': 'content_block_start',
+          'index': 1,
+          'content_block': {'type': 'tool_use', 'id': 'call-1', 'name': 'Read'},
+        });
+        event({'type': 'content_block_stop', 'index': 1});
+        translator.translate(
+          whole('u-1', 'resp_0', [
+            {'type': 'text', 'text': 'Checking file'},
+            {
+              'type': 'tool_use',
+              'id': 'call-1',
+              'name': 'Read',
+              'input': {'file_path': 'a.dart'},
+            },
+          ]),
+        );
+        event({'type': 'message_stop'});
+        translator.translate({
+          'type': 'user',
+          'uuid': 'u-r1',
+          'parent_tool_use_id': null,
+          'message': {
+            'role': 'user',
+            'content': [
+              {'type': 'tool_result', 'tool_use_id': 'call-1', 'content': 'ok'},
+            ],
+          },
+        });
+        // Second reply reuses the same upstream id `resp_0`.
+        event({
+          'type': 'message_start',
+          'message': {'id': 'resp_0'},
+        });
+        streamText('resp_0', 0, 'Done.');
+        expect(shown(transcript), [
+          'text: Checking file',
+          'tool: read a.dart',
+          'text: Done.',
+        ]);
+        translator.translate(
+          whole('u-2', 'resp_0', [
+            {'type': 'text', 'text': 'Done.'},
+          ]),
+        );
+        event({'type': 'message_stop'});
+        expect(shown(transcript), [
+          'text: Checking file',
+          'tool: read a.dart',
+          'text: Done.',
+        ]);
+      });
+
+      test('stale unclaimed blocks from an earlier reply with the same id '
+          'are not claimed by the next reply', () {
+        event({
+          'type': 'message_start',
+          'message': {'id': 'resp_0'},
+        });
+        streamText('resp_0', 0, 'First');
+        event({'type': 'message_stop'});
+        // No whole `assistant` event arrived for the first reply.
+        event({
+          'type': 'message_start',
+          'message': {'id': 'resp_0'},
+        });
+        streamText('resp_0', 0, 'Second');
+        translator.translate(
+          whole('u-2', 'resp_0', [
+            {'type': 'text', 'text': 'Second'},
+          ]),
+        );
+        event({'type': 'message_stop'});
+        expect(shown(transcript), ['text: First', 'text: Second']);
+      });
+
+      test('empty message ids across replies do not overwrite each other', () {
+        event({
+          'type': 'message_start',
+          'message': {'id': ''},
+        });
+        streamText('', 0, 'First');
+        translator.translate(
+          whole('u-1', '', [
+            {'type': 'text', 'text': 'First'},
+          ]),
+        );
+        event({'type': 'message_stop'});
+
+        event({
+          'type': 'message_start',
+          'message': {'id': ''},
+        });
+        streamText('', 0, 'Second');
+        translator.translate(
+          whole('u-2', '', [
+            {'type': 'text', 'text': 'Second'},
+          ]),
+        );
+        event({'type': 'message_stop'});
+        expect(shown(transcript), ['text: First', 'text: Second']);
+      });
     });
   });
 
@@ -2251,6 +2898,52 @@ void main() {
         for (final (_, item) in transcript.liveItems)
           if (item is NoticeItem && item.kind == NoticeKind.error) item,
       ], isEmpty);
+      kernel.dispose();
+    });
+
+    test('a turn its result alone counts (Antigravity\'s) keeps the speed '
+        'it streamed at', () async {
+      final cli = FakeCli();
+      final (:kernel, :transcript, events: _) = claude(cli);
+      kernel.send(const KernelTurn(id: 'u1', text: 'hi'));
+      await pumpEventQueue();
+      Future<void> stream(Map<String, Object?> event) async {
+        cli.push({'type': 'stream_event', 'event': event});
+        await pumpEventQueue();
+      }
+
+      // As agy's are told: no usage on the message.
+      await stream({
+        'type': 'message_start',
+        'message': {'id': 'm1', 'role': 'assistant'},
+      });
+      await stream({
+        'type': 'content_block_start',
+        'index': 0,
+        'content_block': {'type': 'text', 'text': ''},
+      });
+      for (var i = 0; i < 6; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        await stream({
+          'type': 'content_block_delta',
+          'index': 0,
+          'delta': {'type': 'text_delta', 'text': 'word ' * 12},
+        });
+      }
+      await stream({'type': 'content_block_stop', 'index': 0});
+      await stream({'type': 'message_stop'});
+      cli.push({
+        'type': 'result',
+        'subtype': 'success',
+        'usage': {'input_tokens': 9000, 'output_tokens': 120},
+      });
+      await pumpEventQueue();
+      final usage = (transcript.itemAt(
+        transcript.indexOf('u1')!,
+      ) as UserMessageItem).usage!;
+      expect(usage.inputTokens, 9000);
+      expect(usage.outputTokens, 120);
+      expect(usage.tokensPerSecond, isNotNull);
       kernel.dispose();
     });
 
@@ -2789,6 +3482,94 @@ void main() {
       );
       kernel.dispose();
     });
+
+    test(
+      'noQuestions + disallowedTools strips question/plan tools and '
+      'denies stray questions and elicitations without asking in words',
+      () async {
+        final cli = FakeCli();
+        ClaudeLaunch? launched;
+        final kernel = ClaudeCodeKernel(
+          MockKernels.claudeCode,
+          KernelContext(
+            cwd: '/p',
+            settings: const {'permission': 'bypassPermissions'},
+            workspace: () => const KernelWorkspace(
+              folders: [],
+              approvesAll: true,
+              noQuestions: true,
+              disallowedTools: [
+                'AskUserQuestion',
+                'EnterPlanMode',
+                'ExitPlanMode',
+              ],
+            ),
+          ),
+          start: (launch) async {
+            launched = launch;
+            return cli;
+          },
+          providerEnvironment: (_, _) async => const {},
+        );
+        final transcript = Transcript();
+        kernel.events.listen(transcript.apply);
+        kernel.send(const KernelTurn(id: 'u1', text: 'design a team'));
+        await pumpEventQueue();
+        expect(launched, isNotNull);
+        expect(launched!.noQuestions, isTrue);
+        expect(
+          (launched!.settings['permissions'] as Map<String, Object?>)['deny'],
+          containsAll(['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode']),
+        );
+
+        for (final (id, tool) in const [
+          ('q1', 'AskUserQuestion'),
+          ('p1', 'EnterPlanMode'),
+          ('p2', 'ExitPlanMode'),
+        ]) {
+          cli.push({
+            'type': 'control_request',
+            'request_id': id,
+            'request': {
+              'subtype': 'can_use_tool',
+              'tool_name': tool,
+              'input': const <String, Object?>{},
+            },
+          });
+          await pumpEventQueue();
+          expect(transcript.pendingInteraction, isNull);
+          expect(cli.responses.last['behavior'], 'deny');
+          expect(
+            cli.responses.last['message'],
+            contains('Questions are disabled in this unattended session'),
+          );
+          expect(
+            cli.responses.last['message'],
+            isNot(contains('Ask them in your reply')),
+          );
+        }
+
+        cli.push({
+          'type': 'control_request',
+          'request_id': 'e1',
+          'request': {
+            'subtype': 'elicitation',
+            'mcp_server_name': 'demo',
+            'message': 'Pick one',
+            'requested_schema': {
+              'type': 'object',
+              'properties': {
+                'choice': {'type': 'string'},
+              },
+            },
+          },
+        });
+        await pumpEventQueue();
+        expect(transcript.pendingInteraction, isNull);
+        expect(cli.responses.last, {'action': 'decline'});
+        kernel.dispose();
+      },
+    );
 
     test('full access answers questions itself; Don\'t ask refuses what '
         'it would ask', () async {
@@ -3608,6 +4389,80 @@ void main() {
       kernel.dispose();
     });
 
+    test('interruptStopsBackgroundTasks follows interrupt_spares_background_v1 '
+        'from initialize/init and preserves background subagent permissions '
+        'when the main turn is cancelled', () async {
+      final cli = FakeCli(
+        answers: {
+          'initialize': {
+            ...FakeCli._initialize,
+            'capabilities': [
+              'interrupt_send_now_v1',
+              'interrupt_spares_background_v1',
+            ],
+          },
+        },
+      );
+      final (:kernel, :transcript, :events) = claude(cli);
+      // Before starting, conservative default assumes interrupt stops them.
+      expect(kernel.interruptStopsBackgroundTasks, isTrue);
+
+      kernel.send(const KernelTurn(id: 'u1', text: 'go'));
+      await pumpEventQueue();
+      expect(kernel.interruptStopsBackgroundTasks, isFalse);
+
+      // Push a background subagent permission and a main-turn permission.
+      cli
+        ..push({
+          'type': 'control_request',
+          'request_id': 'perm-sub',
+          'request': {
+            'subtype': 'can_use_tool',
+            'tool_name': 'Edit',
+            'tool_use_id': 't-sub',
+            'agent_id': 'a1',
+            'input': {'file_path': 'a.txt'},
+          },
+        })
+        ..push({
+          'type': 'control_request',
+          'request_id': 'perm-main',
+          'request': {
+            'subtype': 'can_use_tool',
+            'tool_name': 'Bash',
+            'tool_use_id': 't-main',
+            'input': {'command': 'ls'},
+          },
+        });
+      await pumpEventQueue();
+
+      kernel.cancel();
+      await pumpEventQueue();
+
+      final resolvedIds = [
+        for (final event in events)
+          if (event is InteractionResolved) event.requestId,
+      ];
+      expect(resolvedIds, contains('perm-main'));
+      expect(resolvedIds, isNot(contains('perm-sub')));
+
+      // The preserved background subagent permission can still be answered.
+      kernel.answer(
+        'perm-sub',
+        const ApprovalAnswer(ApprovalDecision.allowOnce),
+      );
+      await pumpEventQueue();
+      expect(
+        cli.written.any(
+          (m) =>
+              m['type'] == 'control_response' &&
+              (m['response'] as Map)['request_id'] == 'perm-sub',
+        ),
+        isTrue,
+      );
+      kernel.dispose();
+    });
+
     test('a turn stopped as soon as sent stays stopped; the CLI\'s notes of '
         'the interruption do not show', () async {
       final cli = FakeCli();
@@ -3838,6 +4693,81 @@ void main() {
       kernel.dispose();
     });
 
+    test('out of view, a process with jobs scheduled is kept until they are '
+        'deleted, a loop\'s round until it comes (#994)', () async {
+      final cli = FakeCli();
+      final (:kernel, transcript: _, events: _) = claude(cli);
+      const result = {
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+      };
+      Future<void> called(
+        String turn,
+        String call,
+        String tool,
+        Map<String, Object?> input, {
+        Map<String, Object?>? answered,
+      }) async {
+        kernel.send(KernelTurn(id: turn, text: 'schedule it'));
+        await pumpEventQueue();
+        cli
+          ..push({
+            'type': 'assistant',
+            'parent_tool_use_id': null,
+            'message': {
+              'id': 'msg-$call',
+              'role': 'assistant',
+              'content': [
+                {'type': 'tool_use', 'id': call, 'name': tool, 'input': input},
+              ],
+            },
+          })
+          ..push({
+            'type': 'user',
+            'parent_tool_use_id': null,
+            'message': {
+              'role': 'user',
+              'content': [
+                {'type': 'tool_result', 'tool_use_id': call, 'content': 'ok'},
+              ],
+            },
+            'tool_use_result': ?answered,
+          })
+          ..push(result);
+        await pumpEventQueue();
+      }
+
+      await called(
+        'u1',
+        'toolu_1',
+        'CronCreate',
+        {'cron': '0 23 * * *', 'prompt': 'report', 'recurring': false},
+        answered: {'id': 'job1'},
+      );
+      kernel.release();
+      expect(cli.closed, isFalse, reason: 'its job comes at 23:00');
+      await called('u2', 'toolu_2', 'CronDelete', {'id': 'job1'});
+      kernel.release();
+      expect(cli.closed, isTrue);
+
+      cli.closed = false;
+      await called('u3', 'toolu_3', 'ScheduleWakeup', {
+        'delaySeconds': 1200,
+        'prompt': '/loop check',
+      });
+      kernel.release();
+      expect(cli.closed, isFalse, reason: 'the next round is to come');
+      // The round comes: a prompt of the CLI's own.
+      cli
+        ..push({'type': 'system', 'subtype': 'status', 'status': 'requesting'})
+        ..push(result);
+      await pumpEventQueue();
+      kernel.release();
+      expect(cli.closed, isTrue);
+      kernel.dispose();
+    });
+
     test(
       'renamed in the CLI (/rename): told; the names sent, not (#171)',
       () async {
@@ -3862,12 +4792,19 @@ void main() {
         await titled('First');
         await titled('Second');
         await titled(' Mine ');
+        cli.push({
+          'type': 'system',
+          'subtype': 'session_title_changed',
+          'title': 'Auto title',
+          'automatic': true,
+        });
+        await pumpEventQueue();
         expect(
           [
             for (final event in events)
-              if (event is SessionRenamed) event.title,
+              if (event is SessionRenamed) (event.title, event.automatic),
           ],
-          ['Mine'],
+          [('Mine', false), ('Auto title', true)],
         );
         kernel.dispose();
       },
@@ -3958,6 +4895,125 @@ void main() {
         ..prepare();
       await push(state('idle'));
       expect(cli.closed, isFalse);
+      kernel.dispose();
+    });
+
+    test('in-turn task_notification does not leak onto later unprompted turns '
+        'and interrupted continuations preserve combined TurnStats', () async {
+      final kept = _KeptTurns();
+      ClaudeCodeKernel.turnStats = kept;
+      addTearDown(() => ClaudeCodeKernel.turnStats = null);
+
+      final cli = FakeCli();
+      final (:kernel, transcript: _, :events) = claude(cli);
+      Future<void> push(Map<String, Object?> message) async {
+        cli.push(message);
+        await pumpEventQueue();
+      }
+
+      // 1. A task_notification consumed inside an active turn must not cause a
+      // later unrelated unprompted wake-up (e.g. a scheduled job) to continue
+      // the finished prompt.
+      kernel.send(const KernelTurn(id: 'u1', text: 'first'));
+      await pumpEventQueue();
+      await push({
+        'type': 'system',
+        'subtype': 'init',
+        'session_id': 'sess-cont-edge',
+      });
+      await push({
+        'type': 'system',
+        'subtype': 'task_notification',
+        'task_id': 'in-turn',
+        'status': 'completed',
+      });
+      await push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'duration_ms': 3000,
+        'usage': {'input_tokens': 1000, 'output_tokens': 50},
+      });
+
+      // Subagent-scoped <task-notification> while idle must also be ignored.
+      await push({
+        'type': 'user',
+        'parent_tool_use_id': 'sub-1',
+        'origin': {'kind': 'task-notification'},
+        'message': {
+          'role': 'user',
+          'content': '<task-notification><status>completed</status></task-notification>',
+        },
+      });
+      await push({
+        'type': 'system',
+        'subtype': 'status',
+        'status': 'requesting',
+        'uuid': 'sched-1',
+      });
+      final schedTurn = events.whereType<TurnStarted>().last;
+      expect(schedTurn.turnId, 'sched-1');
+      expect(schedTurn.continuesTurnId, isNull);
+      await push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'duration_ms': 1000,
+      });
+
+      // 2. An idle task_notification continues u1, and if that continuation is
+      // interrupted, TurnStats still persists the combined duration & usage
+      // rather than wiping u1's first segment.
+      await push({
+        'type': 'system',
+        'subtype': 'task_notification',
+        'task_id': 'bg-2',
+        'status': 'completed',
+      });
+      await push({
+        'type': 'system',
+        'subtype': 'status',
+        'status': 'requesting',
+        'uuid': 'cont-1',
+      });
+      final contTurn = events.whereType<TurnStarted>().last;
+      expect(contTurn.turnId, 'cont-1');
+      expect(contTurn.continuesTurnId, 'u1');
+      await push({
+        'type': 'result',
+        'subtype': 'error_during_execution',
+        'is_error': false,
+        'duration_ms': 2000,
+        'usage': {'input_tokens': 500, 'output_tokens': 25},
+      });
+
+      final persisted = kept.sessions['sess-cont-edge']?['u1'];
+      expect(persisted?.worked, const Duration(seconds: 5));
+      expect(persisted?.usage?.inputTokens, 1500);
+      expect(persisted?.usage?.outputTokens, 75);
+
+      // After interruption, _lastPromptTurnId is cleared so another idle
+      // task_notification does not attach back to u1.
+      await push({
+        'type': 'system',
+        'subtype': 'task_notification',
+        'task_id': 'bg-3',
+        'status': 'completed',
+      });
+      await push({
+        'type': 'system',
+        'subtype': 'status',
+        'status': 'requesting',
+        'uuid': 'after-interrupt',
+      });
+      expect(events.whereType<TurnStarted>().last.continuesTurnId, isNull);
+      await push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'duration_ms': 500,
+      });
+
       kernel.dispose();
     });
 
@@ -4086,6 +5142,50 @@ void main() {
             'rewind',
       ];
       expect(order, ['rewind', 'user']);
+      kernel.dispose();
+    });
+
+    test('rewind clears prior queued and held messages without leaking held turns during rewind', () async {
+      final rewindGate = Completer<Map<String, Object?>>();
+      final cli = _GatedRewindCli(rewindGate);
+      final (:kernel, :transcript, :events) = claude(cli);
+      kernel.send(const KernelTurn(id: 'u1', text: 'first'));
+      await pumpEventQueue();
+      // u2 is sent to CLI as queued; u3 is held locally under afterTurn mode.
+      kernel.send(const KernelTurn(id: 'u2', text: 'second'));
+      kernel.send(const KernelTurn(id: 'u3', text: 'third'));
+      await pumpEventQueue();
+      expect(cli.users.map((u) => u['uuid']), ['u1', 'u2']);
+
+      final rewound = kernel.rewind(itemId: 'u1', index: 0, turns: 1);
+      await pumpEventQueue();
+      // Even if the plugin emits cancelled for u2 while rewind is in flight,
+      // u3 (held) must NOT be released to the CLI before rewind completes.
+      cli.push({
+        'type': 'command_lifecycle',
+        'command_uuid': 'u2',
+        'state': 'cancelled',
+      });
+      await pumpEventQueue();
+      expect(cli.users.map((u) => u['uuid']), ['u1', 'u2']);
+
+      rewindGate.complete({'rewound': true});
+      expect(await rewound, isTrue);
+      // Finish the interrupted u1 turn so a fresh turn + queue can run.
+      cli.push({
+        'type': 'result',
+        'subtype': 'error_during_execution',
+        'is_error': false,
+        'session_id': 's',
+      });
+      await pumpEventQueue();
+      expect(cli.users.map((u) => u['uuid']), ['u1', 'u2']);
+
+      // Subsequent queued turns must not be permanently blocked by stale _queued IDs.
+      kernel.send(const KernelTurn(id: 'u4', text: 'fourth'));
+      kernel.send(const KernelTurn(id: 'u5', text: 'fifth'));
+      await pumpEventQueue();
+      expect(cli.users.map((u) => u['uuid']), ['u1', 'u2', 'u4', 'u5']);
       kernel.dispose();
     });
 
@@ -4699,6 +5799,14 @@ void main() {
       expect(calls.first.toolCalls, isNotEmpty);
       // The plan's limits, told between them.
       expect(calls.last.quota, isNotEmpty);
+      expect(
+        calls.last.quotaResetsAt['five_hour']?.millisecondsSinceEpoch,
+        1790540400000,
+      );
+      expect(
+        calls.last.quotaResetsAt['seven_day']?.millisecondsSinceEpoch,
+        1790845200000,
+      );
       // What the CLI said they cost (its modelUsage's costUSD).
       expect(
         UsagePrices().costOf(calls).byCurrency['USD'],
@@ -5401,6 +6509,153 @@ void main() {
           kernel.dispose();
         },
       );
+
+      test('on Antigravity plugin, Claude limits are hidden and plugin quota is used', () async {
+        final previousPlugins = KernelPluginManager.current;
+        KernelPluginManager.current = FakeAntigravityPluginManager();
+        addTearDown(() => KernelPluginManager.current = previousPlugins);
+
+        final cli = FakeCli(answers: {'get_usage': usage});
+        final claudeSession = claude(cli);
+        await claudeSession.kernel.refreshUsage();
+        await pumpEventQueue();
+        expect(claudeSession.kernel.accountLimits, isNotEmpty);
+
+        final providers = ModelProviders.memory();
+        final launches = <ClaudeLaunch>[];
+        final agyKernel = ClaudeCodeKernel(
+          MockKernels.claudeCode,
+          const KernelContext(
+            cwd: '/p',
+            settings: {'model': '@plugin:antigravity/gemini-3-pro'},
+          ),
+          providers: providers,
+          start: (launch) async {
+            launches.add(launch);
+            return FakeCli();
+          },
+        );
+        final transcript = Transcript();
+        agyKernel.events.listen(transcript.apply);
+
+        expect(agyKernel.accountLimits, isEmpty);
+        await agyKernel.refreshUsage();
+        await pumpEventQueue();
+        expect(launches, isEmpty);
+        expect(agyKernel.accountLimits, isEmpty);
+        expect(transcript.stats!.limits, isEmpty);
+        expect(transcript.stats!.limitsState, LimitsState.idle);
+
+        agyKernel.dispose();
+        claudeSession.kernel.dispose();
+      });
+
+      test('on Antigravity plugin, live context_usage updates during a turn and supersedes stale totals', () async {
+        final previousPlugins = KernelPluginManager.current;
+        KernelPluginManager.current = FakeAntigravityPluginManager();
+        addTearDown(() => KernelPluginManager.current = previousPlugins);
+        final providers = ModelProviders.memory();
+        final answers = <String, Map<String, Object?>>{
+          'get_context_usage': {
+            'totalTokens': 0,
+            'maxTokens': 400000,
+            'categories': [
+              {'name': 'Free space', 'tokens': 400000, 'kind': 'free'},
+            ],
+          },
+        };
+        final cli = FakeCli(answers: answers);
+        final session = SessionRecord(
+          id: 's-agy',
+          cwd: '/p',
+          title: 'mixed',
+          updatedAt: DateTime(2026),
+        );
+        final agyKernel = ClaudeCodeKernel(
+          MockKernels.claudeCode,
+          KernelContext(
+            cwd: '/p',
+            resume: session,
+            settings: const {'model': '@plugin:antigravity/gemini-4-neon'},
+          ),
+          providers: providers,
+          start: (_) async => cli,
+          // Replayed history from an earlier Claude turn sets a stale _toldContext.
+          readHistory: (_) async => [
+            {
+              'type': 'assistant',
+              'parent_tool_use_id': null,
+              'message': {
+                'id': 'msg_prev',
+                'model': 'claude-sonnet-5',
+                'role': 'assistant',
+                'content': const [],
+                'usage': {'input_tokens': 50000, 'output_tokens': 500},
+              },
+            },
+          ],
+        );
+        final transcript = Transcript();
+        agyKernel.events.listen(transcript.apply);
+
+        agyKernel.send(const KernelTurn(id: 'u1', text: 'hi'));
+        await pumpEventQueue();
+        // Launching on Antigravity ACP supersedes the stale Claude total with agy's count.
+        expect(transcript.usage!.used, 0);
+        expect(transcript.usage!.window, 400000);
+
+        // Live context_usage from agy updates immediately mid-turn.
+        cli.push({
+          'type': 'system',
+          'subtype': 'context_usage',
+          'usage': {
+            'totalTokens': 9800,
+            'maxTokens': 1048576,
+            'categories': [
+              {'name': 'System prompt', 'tokens': 8000, 'kind': 'used'},
+              {'name': 'Messages', 'tokens': 1800, 'kind': 'used'},
+              {'name': 'Free space', 'tokens': 1038776, 'kind': 'free'},
+            ],
+          },
+        });
+        await pumpEventQueue();
+        expect(transcript.usage!.used, 9800);
+        expect(transcript.usage!.window, 1048576);
+
+        // A second mid-turn update refreshes again before result.
+        cli.push({
+          'type': 'system',
+          'subtype': 'context_usage',
+          'usage': {
+            'totalTokens': 15200,
+            'maxTokens': 1048576,
+            'categories': [
+              {'name': 'System prompt', 'tokens': 8000, 'kind': 'used'},
+              {'name': 'Messages', 'tokens': 7200, 'kind': 'used'},
+              {'name': 'Free space', 'tokens': 1033376, 'kind': 'free'},
+            ],
+          },
+        });
+        await pumpEventQueue();
+        expect(transcript.usage!.used, 15200);
+
+        // Turn end refreshes final breakdown and still supersedes any stale total.
+        answers['get_context_usage'] = {
+          'totalTokens': 16000,
+          'maxTokens': 1048576,
+          'categories': [
+            {'name': 'System prompt', 'tokens': 8000, 'kind': 'used'},
+            {'name': 'Messages', 'tokens': 8000, 'kind': 'used'},
+            {'name': 'Free space', 'tokens': 1032576, 'kind': 'free'},
+          ],
+        };
+        cli.push({'type': 'result', 'subtype': 'success'});
+        await pumpEventQueue();
+        expect(transcript.usage!.used, 16000);
+        expect(transcript.usage!.window, 1048576);
+
+        agyKernel.dispose();
+      });
     });
 
     test('one that exits while starting says what it printed', () async {
@@ -5575,6 +6830,50 @@ void main() {
       kernel.dispose();
     });
 
+    test('org-disabled Claude subscription 403 on SSH does not append '
+        'keychain/not-logged-in hint', () async {
+      late FakeCli cli;
+      final transcript = Transcript();
+      final kernel = ClaudeCodeKernel(
+        MockKernels.claudeCode,
+        const KernelContext(cwd: 'ssh://home-imac/Users/me/p'),
+        start: (_) async => cli = FakeCli(),
+      );
+      final sub = kernel.events.listen(transcript.apply);
+      addTearDown(sub.cancel);
+      kernel.send(const KernelTurn(id: 'u1', text: 'hi'));
+      await pumpEventQueue();
+      const orgError =
+          'Your organization has disabled Claude subscription access for '
+          'Claude Code · Use an Anthropic API key instead, or ask your admin '
+          'to enable access';
+      cli.push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': true,
+        'api_error_status': 403,
+        'api_error_code': 'oauth_not_allowed_for_organization',
+        'api_error_type': 'permission_error',
+        'result': orgError,
+      });
+      await pumpEventQueue();
+      final notice = shown(transcript).last;
+      expect(notice, 'notice error: $orgError');
+      expect(notice, isNot(contains('security unlock-keychain')));
+      expect(notice, isNot(contains('not logged in')));
+
+      // Even on stderr exit without structured fields, the org-disabled phrase
+      // must not be rewritten to the not-logged-in hint.
+      cli.push(ClaudeExit.message(1, orgError));
+      await pumpEventQueue();
+      expect(
+        kernel.health.message,
+        isNot(contains('security unlock-keychain')),
+      );
+      expect(kernel.health.message, isNot(contains('not logged in')));
+      kernel.dispose();
+    });
+
     test('a model\'s context and effort are picked beside it, and read '
         'back from the CLI', () async {
       Map<String, Object?> model(
@@ -5604,7 +6903,7 @@ void main() {
               },
               model('opus', 'claude-opus-4-6', ['low', 'high']),
               model('opus[1m]', 'claude-opus-4-6[1m]', ['low', 'high']),
-              model('fable[1m]', 'claude-fable-5-1', ['low', 'max']),
+              model('fable[1m]', 'claude-fable-5-2', ['low', 'max']),
               model('haiku', 'claude-haiku-4-5'),
             ],
           },
@@ -5637,8 +6936,9 @@ void main() {
         for (final option in options) option.label,
       ];
 
-      // Shown as picked before it starts.
+      // Shown as picked before it starts, the context too.
       expect(kernel.contextSize.selected, '400k');
+      expect(kernel.contextWindow, 400000);
       kernel.prepare();
       await pumpEventQueue();
       expect(launches.single.model, 'opus');
@@ -5661,6 +6961,13 @@ void main() {
       ]);
       expect(kernel.model.selected, 'opus');
       expect(labels(kernel.contextSize.optionsFor('opus')), [
+        '200K',
+        '400K',
+        '1M',
+      ]);
+      // One with no 1M variant listed holds 1M too (the CLI no longer
+      // lists them).
+      expect(labels(kernel.contextSize.optionsFor('haiku')), [
         '200K',
         '400K',
         '1M',
@@ -7637,6 +8944,30 @@ exec /usr/bin/env "\$@"
         });
       },
     );
+
+    test('ClaudeLaunch.environment enables todo tools by default and preserves explicit user override', () {
+      expect(ClaudeLaunch.environment['CLAUDE_CODE_ENABLE_TODO_TOOLS'], '1');
+      expect(
+        ClaudeLaunch.environment.containsKey('CLAUDE_CODE_ENABLE_TASKS'),
+        isFalse,
+      );
+      expect(
+        ClaudeLaunch.environmentFor({})['CLAUDE_CODE_ENABLE_TODO_TOOLS'],
+        '1',
+      );
+      expect(
+        ClaudeLaunch.environmentFor({
+          'CLAUDE_CODE_ENABLE_TODO_TOOLS': '',
+        })['CLAUDE_CODE_ENABLE_TODO_TOOLS'],
+        '1',
+      );
+      expect(
+        ClaudeLaunch.environmentFor({
+          'CLAUDE_CODE_ENABLE_TODO_TOOLS': '0',
+        })['CLAUDE_CODE_ENABLE_TODO_TOOLS'],
+        '0',
+      );
+    });
 
     test(
       'deleting a session removes all of it, and only it, idempotently',

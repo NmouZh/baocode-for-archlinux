@@ -105,7 +105,7 @@ void main() {
       'claude-sonnet-4-5-20250929',
       firstParty: false,
     );
-    expect(request.body['max_tokens'], 32000);
+    expect(request.body['max_tokens'], 64000);
     expect(request.body['thinking'], {
       'type': 'enabled',
       'budget_tokens': 31999,
@@ -125,7 +125,7 @@ void main() {
 
   test("a provider's model: nothing it may not take", () async {
     final request = await asked('some-provider-model', firstParty: false);
-    expect(request.body['max_tokens'], 32000);
+    expect(request.body['max_tokens'], 64000);
     expect(request.body['thinking'], isNull);
     expect(request.body['output_config'], isNull);
     expect(request.body['context_management'], isNull);
@@ -234,6 +234,25 @@ void main() {
       expect(botSystem, contains('BOT OWN PROMPT'));
       expect(botSystem, contains('APP EXTRA RULE'));
       expect(botSystem, isNot(contains('MY CUSTOM CORE INSTRUCTIONS')));
+    },
+  );
+
+  test(
+    'quickQuery raises small max_tokens floor for unknown custom models when '
+    'thinking cannot be explicitly disabled',
+    () async {
+      h = await Harness.start(
+        firstParty: false,
+        model: 'deepseek-v4.1-flash',
+        environment: {'ANTHROPIC_DEFAULT_HAIKU_MODEL': 'deepseek-v4.1-flash'},
+        script: [Reply.text('hi there'), Reply.text('Custom Title')],
+      );
+      await h.turn('hello');
+      await h.turn('/rename');
+      final aux = h.model.turns.last;
+      expect(aux.body['model'], 'deepseek-v4.1-flash');
+      expect(aux.body['thinking'], isNull);
+      expect(aux.body['max_tokens'], greaterThanOrEqualTo(1024));
     },
   );
 }

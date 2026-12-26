@@ -3,6 +3,7 @@ import 'package:bao_remote/client.dart'
 import 'package:flutter/material.dart';
 
 import '../chat/panels/health_banner.dart';
+import '../chat/panels/panel_card.dart' show DockRadius;
 import '../ide/ide_status_bar.dart';
 import '../kernel/claude_code/claude_install_progress.dart';
 import '../kernel/kernel_types.dart';
@@ -144,9 +145,9 @@ String claudeInstallText(
       : l10n.remoteInstallingClaudeProgress(host, percent);
 }
 
-/// Over the composer while Claude Code is being installed for the agent
-/// to start: on a remote project's host, or downloaded for this machine
-/// (see LocalClaude). Nothing otherwise.
+/// Over the composer while Claude Code is being installed
+/// for the agent to start: on a remote project's host, or downloaded for this
+/// machine (see LocalClaude). Nothing otherwise.
 class ClaudeInstallBanner extends StatelessWidget {
   const ClaudeInstallBanner({
     super.key,
@@ -208,10 +209,10 @@ class _InstallCard extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Container(
-        padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 11),
         decoration: BoxDecoration(
           color: themeColors['editorWidget.background'],
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(DockRadius.interactive),
           border: Border.all(color: themeColors['editorWidget.border']),
         ),
         child: Column(
@@ -305,6 +306,9 @@ class SshHostBanner extends StatelessWidget {
           SshFailure.authentication
               when message == SshLauncher.cancelledMessage =>
             l10n.remoteFailCancelled,
+          SshFailure.authentication
+              when message == SshLauncher.interactionRequiredMessage =>
+            l10n.remoteFailSignInRequired,
           // Its own says what to do on an ssh too old to ask.
           SshFailure.authentication when !message.contains('OpenSSH 8.4') =>
             l10n.remoteFailAuth,

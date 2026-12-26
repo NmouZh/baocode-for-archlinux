@@ -339,9 +339,15 @@ Haiku（起标题、提交信息）走同一套，只是不触发安装。改了
 
 **不碰用户自己的环境**：不改 PATH，不写 `~/.local/bin`、`~/.local/share/claude`，也不改 shell 配置文件。所以用这份 claude 时会设置 `DISABLE_AUTOUPDATER=1`，因为 claude 自带的自动更新会往 `~/.local` 里装东西。
 
-**在远程终端里用 `claude`**（例如登录：`claude` 然后 `/login`）：安装时还会写一个 `~/.baocode-server/data/claude/bin/claude`（sh 脚本，设置 `DISABLE_AUTOUPDATER=1` 后执行 `CURRENT` 指向的那份；之前装的、还没有这个脚本的，开终端时补上）。服务端用的是这份 claude 时（用户自己没装），BaoCode 打开的远程终端会把这个 `bin` 目录加到 PATH 末尾，并设置 `VSCODE_PATH_PREFIX`，让 shell integration 在 login shell 读完 `/etc/profile` 重设 PATH 后再加回来（VS Code 往终端里放 `code` 也是这样）。用户自己装了 claude 就什么都不加，终端里的 `claude` 和对话用的始终是同一份。用户自己 `ssh` 上去的终端里没有它，要用完整路径。
+**在远程终端里用 `claude`**（例如登录：`claude` 然后 `/login`）：安装时还会写一个 `~/.baocode-server/data/claude/bin/claude`（sh 脚本，设置 `DISABLE_AUTOUPDATER=1` 后执行 `CURRENT` 指向的那份；之前装的、还没有这个脚本的，开终端时补上）。新建远程终端时，服务端按对话的规则选择 CLI。若选中托管版，BaoCode 将其 `bin` 目录放在该终端的 PATH 开头，通过 `VSCODE_PATH_PREFIX` 让 shell integration 在登录脚本运行后恢复优先级。若选中用户版本，则保留原 PATH。打开终端不会触发更新，也不会修改用户的 SSH 环境。
 
-**更新**：每次启动这份 claude 时，服务端在后台检查是否有新版（每天最多一次，用 `.checked` 文件的修改时间记录），有就下载安装，下次启动时生效。出错就静默放弃，第二天再试。
+**更新**：启动 BaoCode 管理的 Claude Code CLI 时，服务端按所选渠道在后台检查更新，每天最多一次（以 `.checked` 的修改时间为准）。后台检查失败会在下次到期时重试。
+
+旧版 V15 服务端缺少 `claude/update` 时，客户端隐藏更新入口，其他 SSH 功能照常使用。
+
+连接服务器并选用 Claude Code CLI 后，可在 SSH 设置中手动检查更新或选择更新渠道，默认 Stable。两种操作都会立即查询，只有目标版本更高时才下载安装，切回 Stable 也不会降级。仅在明确选择渠道且检查和必要的安装成功后，才原子替换该服务器上的 `.channel`。失败时保留原渠道。
+
+用户自行安装了 CLI 时，新版单独装在 BaoCode 目录，保留原文件及软链接。单次手动检查不会开启后台托管更新，明确选择渠道后才开始按该渠道自动检查。
 
 **装不上时**：报“无法在 xxx 上安装 Claude Code”，详情里写原因和手动安装命令 `curl -fsSL https://claude.ai/install.sh | bash`。
 
@@ -386,7 +392,7 @@ Haiku 起标题和提交信息**不会**触发自动安装：内核是“自动�
 
 - `VERSION` = 应用版本 + 两个二进制合起来的 sha256 前 12 位。所以同一个应用版本、源码不同的构建，也会是不同的目录。开发时从源码编译的版本叫 `dev-<源码哈希>`。
 - **应用和服务端严格一一对应**：应用只用自己构建时生成的那份服务端（`VERSION` 完全相同），不做跨版本兼容。协议是内部协议，几乎每次提交都会变，`protocol` 版本号不保证跟着改；严格对应能保证主机上不会跑着过期的服务端。代价是每个发出去的构建，它的服务端都必须已经上传（见 9.3）。
-- 旧版本的 `<VERSION>/` 目录目前**不会自动清理**（见第 15 节）。
+- 服务端启动时会自动清理旧的 `<VERSION>/` 目录：保留当前运行的版本，以及其余版本中服务端二进制修改时间最新的两个，共保留最多 3 个。断线重连不会重复清理，`data/` 和 `run/` 不受影响。
 - Windows 主机上是 `%USERPROFILE%\.baocode-server\`，结构相同，二进制叫 `baocode-server.exe`，另有 `run\`（每个会话的 `<id>.port` 和 `<id>.log`），终端里的 `code` 是 `remote-cli\code.cmd`。
 - 想彻底清掉：在远端 `rm -rf ~/.baocode-server`（Windows 主机上删掉 `%USERPROFILE%\.baocode-server`）。下次连接会重新上传，影子仓库和 BaoCode 装的 claude 也会一起没掉。
 
@@ -395,8 +401,8 @@ Haiku 起标题和提交信息**不会**触发自动安装：内核是“自动�
 ## 8. 协议
 
 - **传输**：ssh 的 stdin/stdout（桥接到会话守护进程），外面一层可续传通道（`ResumableChannel`，`resumable_channel.dart`），里面一行一条 JSON-RPC 2.0 消息（`RpcPeer`）。通道的每一行：`H<n>` 握手（我已收到你 n 条），`:<消息>` 一条消息，`A<n>` 确认兼心跳。一条连接开始时两边先互发 `H`，再补发对方没收到的；`A` 每 5 秒（`--heartbeat`）和每收到 64 条发一次，确认过的消息才从缓存里删掉。没连着时缓存超过 128MB，会话结束（`overflow`）。stderr 只用于日志。不带 `--session` 直接运行时，服务端还是旧的方式：stdin/stdout 直接是 JSON-RPC，连接断了就结束。
-- **版本**：`RemoteProtocol.version`（目前是 1），握手时检查。因为每个应用构建在远端都有自己的服务端目录，正常情况下版本不会对不上。
-- **异常跨端传递**：服务端抛出的异常转成带 `data.type` 的错误（`RpcError.from`），应用侧再还原成同一种异常（`toException`）。例如 `IdeFileNotFoundException`、`IdeGitException`、`ClaudeUnavailable`、`ClaudeNotInstalled`、`ClaudeDownloadFailed`、`LspInstallException`。其他异常变成 `RemoteException`，只保留消息文本。
+- **版本**：`RemoteProtocol.version`（目前是 15），握手时检查。因为每个应用构建在远端都有自己的服务端目录，正常情况下版本不会对不上。
+- **异常跨端传递**：服务端抛出的异常转成带 `data.type` 的错误（`RpcError.from`），应用侧再还原成同一种异常（`toException`）。例如 `IdeFileNotFoundException`、`IdeGitException`、`IdeGitUnavailableException`（携带 `notInstalled`）、`ClaudeUnavailable`、`ClaudeNotInstalled`、`ClaudeDownloadFailed`、`LspInstallException`。其他异常变成 `RemoteException`，只保留消息文本。
 - **流**（监听、搜索、安装进度）：请求返回流 id，数据用 `stream/data` 通知发送，结束是 `stream/done` 或 `stream/error`，应用可以用 `stream/cancel` 提前结束。
 - **进程**（Claude、语言服务器、命令）：`process/start` 返回 id 和 pid，输出用 `process/output`，退出用 `process/exit`。会话失效时（不是一次断线），应用这边所有进程按退出码 `-1`（`RemoteProcess.lostExitCode`）处理。
 - **字节**：用 base64 放在 JSON 里（`encodeBytes` / `decodeBytes`）。
@@ -605,7 +611,7 @@ flutter analyze
 
 1. **Windows 客户端打开远程项目可能有路径问题**：IDE 里很多地方直接调用 `package:path` 的顶层函数，在 Windows 上会按反斜杠和盘符处理远端的 POSIX 路径。目前只有 LSP 处理了 POSIX 路径；文件树、标签页、搜索、Git 需要逐个改成用 `ProjectHost.paths`。
 2. **服务端只支持 glibc**：`dart compile exe` 编出的 Linux 二进制在 Alpine 这类 musl 系统上跑不了。Claude Code 本身有 musl 版本，已经能正确选择。
-3. **旧版本服务端不会自动清理**：`~/.baocode-server/<旧VERSION>/` 会一直留着，每个约几十 MB。可以在连接成功后删掉其他版本的目录。
+3. **被占用的旧版本可能暂时保留**：例如 Windows 不允许删除运行中的二进制。清理失败不会影响启动，服务端下次启动时会再试。
 4. **Haiku 不会触发 Claude 自动安装**：远端没有 claude 时，标题和提交信息会失败，等到第一次对话装好后才正常。
 5. **自动安装只在内核选 CLI 时发生**：选“自动”或“内置”都不会往远端装 claude。
 6. **Windows 客户端的密码登录还没在 Windows 上实测**：`askpass.cmd` 经 PowerShell 回传密码，依赖 Win32-OpenSSH 8.4 及以上按 `SSH_ASKPASS_REQUIRE=force` 调用它；系统的低于 8.4 时用安装包自带的 OpenSSH。要确认的有：能否运行 `.cmd`、用户名带空格的临时目录、运行时是否闪出控制台窗口、自带 ssh 的跳板机 `ProxyCommand`（带引号的路径）能否运行。

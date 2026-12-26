@@ -152,7 +152,7 @@ listedChannel.then((channel) => {
     return el;
   };
   if (name) {
-    for (const el of document.querySelectorAll('.top .brand')) el.replaceChildren(...side(logo, name).childNodes);
+    for (const el of document.querySelectorAll('header .brand')) el.replaceChildren(...side(logo, name).childNodes);
     for (const el of document.querySelectorAll('[data-channel-title]')) {
       el.replaceChildren(side(logo, name), ' ', span('channel-x', '×'), ' ', side('/icon.png', 'BaoCode'));
     }
@@ -234,11 +234,12 @@ for (const reel of document.querySelectorAll('.reel')) {
   });
 })();
 
-// A block's Copy button: copies its text, and says so for a moment.
+// A block's Copy button: copies its text (or its data-copy value), and says so for a moment.
 for (const button of document.querySelectorAll('[data-copy]')) {
   const label = button.textContent;
   button.addEventListener('click', async () => {
-    const text = button.parentElement.querySelector('pre').innerText;
+    const text = button.dataset.copy || button.parentElement.querySelector('pre')?.innerText;
+    if (!text) return;
     try { await navigator.clipboard.writeText(text); } catch { return; }
     button.textContent = button.dataset.done;
     clearTimeout(button.reset);
@@ -402,6 +403,7 @@ function showHash(os, sha256) {
 // depends only on its spacing on screen: fine ones fade in from nothing.
 (() => {
   const canvas = document.querySelector('canvas.grid');
+  if (!canvas) return;
   const ctx = canvas.getContext('2d');
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const ANGLE = -14 * Math.PI / 180;   // the tilt

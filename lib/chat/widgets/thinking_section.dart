@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../../base/smooth_scroll.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/pixel_snapped_text_scaler.dart';
 import '../selection/chat_selection.dart' show ChatSelectionHold;
 import 'agent_step.dart' show AgentStep;
 import 'edge_fade_mask.dart';
@@ -152,6 +153,16 @@ class _ThinkingSectionState extends State<ThinkingSection> {
   void didUpdateWidget(ThinkingSection oldWidget) {
     super.didUpdateWidget(oldWidget);
     _syncClock();
+    // Opened mid-stream: jump to the latest lines once mounted so subsequent
+    // chunks keep following.
+    if (!oldWidget.expanded && widget.expanded && _streaming) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scrollController.hasClients) return;
+        final position = _scrollController.position;
+        position.jumpTo(position.maxScrollExtent);
+      });
+      return;
+    }
     if (widget.text == oldWidget.text || !_scrollController.hasClients) return;
     // Follow new lines, unless scrolled up to read earlier ones (or a wheel
     // is taking it there).
@@ -194,6 +205,10 @@ class _ThinkingSectionState extends State<ThinkingSection> {
 
   @override
   Widget build(BuildContext context) {
+    final textStyle = PixelSnappedTextScaler.snapLineHeight(
+      _textStyle,
+      MediaQuery.textScalerOf(context),
+    );
     // Full width: the history centers each item in its column, and the text
     // alone would not fill it.
     return SizedBox(
@@ -213,8 +228,8 @@ class _ThinkingSectionState extends State<ThinkingSection> {
                     width: double.infinity,
                     margin: const EdgeInsets.only(top: 6, bottom: 2),
                     child: _streaming
-                        ? _buildLiveText()
-                        : Text(_text, style: _textStyle),
+                        ? _buildLiveText(textStyle)
+                        : Text(_text, style: textStyle),
                   )
                 : const SizedBox(width: double.infinity),
           ),
@@ -254,7 +269,7 @@ class _ThinkingSectionState extends State<ThinkingSection> {
     );
   }
 
-  Widget _buildLiveText() {
+  Widget _buildLiveText(TextStyle textStyle) {
     return ConstrainedBox(
       constraints: const BoxConstraints(maxHeight: _liveMaxHeight),
       child: NotificationListener<Notification>(
@@ -273,7 +288,7 @@ class _ThinkingSectionState extends State<ThinkingSection> {
               child: WheelLatch(
                 child: SizedBox(
                   width: double.infinity,
-                  child: LiveSelectableText(_text, style: _textStyle),
+                  child: LiveSelectableText(_text, style: textStyle),
                 ),
               ),
             ),

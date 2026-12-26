@@ -15,6 +15,7 @@ import '../../ide/git/git_repository.dart';
 import '../../ide/git/ide_git_log_view.dart'
     show IdeGitLogView, IdeGitWorktreeChoice;
 import '../../ide/git/ide_git_commit_panel.dart';
+import '../../ide/git/repository_scan.dart' show ideActiveRepositories;
 import '../../ide/git/scm_host.dart';
 import '../../ide/ide_button.dart';
 import '../../ide/ide_dialog.dart';
@@ -52,8 +53,11 @@ import '../../keybindings/keybinding_service.dart';
 import '../../l10n/l10n.dart';
 import '../../sidebar/sidebar.dart' show SidebarIconButton;
 import '../../theme/app_theme.dart';
+import '../../theme/thickness_border.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../usage/ui/conversation_usage_view.dart';
 import '../../usage/usage_ledger.dart';
@@ -125,12 +129,9 @@ class AgentSidePanelArea extends StatefulWidget {
   final double? railTop;
 
   /// Under the row along the top of the conversation's card (see
-  /// [ChatScreen.cardHeaderHeight]), and the row over the card where there
-  /// is one: not under Windows' header.
-  static double get defaultRailTop =>
-      (WindowControls.drawsHeader ? 0 : AppMetrics.titleBarHeight) +
-      ChatScreen.cardHeaderHeight +
-      railRight;
+  /// [ChatScreen.cardHeaderHeight]): the window's title bar sits above the
+  /// area on every platform.
+  static double get defaultRailTop => ChatScreen.cardHeaderHeight + railRight;
 
   /// Whether it gave way to the window's sidebar, though shown: the rail
   /// is there instead, to ask for it again.
@@ -312,7 +313,7 @@ class _AgentSidePanelAreaState extends State<AgentSidePanelArea> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: _panel,
+    listenable: Listenable.merge([_panel, _rail.layout]),
     builder: (context, _) => LayoutBuilder(
       builder: (context, constraints) {
         final room = constraints.maxWidth;
@@ -327,7 +328,9 @@ class _AgentSidePanelAreaState extends State<AgentSidePanelArea> {
         final overlay = _overlay;
         final atLeft = _panel.atLeft;
         final beside = shown && !overlay;
-        final rail = !shown && widget.rail != null;
+        final railLayout = _rail.layout.value;
+        final railAllowed = !shown && widget.rail != null;
+        final rail = railAllowed && !railLayout.suppressed;
         final width = _shownWidth(room);
         // Each child keyed: the conversations and the panel are never
         // built anew as the rail, the scrim or the drag's cursor come and
@@ -348,7 +351,7 @@ class _AgentSidePanelAreaState extends State<AgentSidePanelArea> {
               child: ChatColumnInset(
                 right: rail && !atLeft ? AgentSidePanelArea.railInset : 0,
                 left: rail && atLeft ? AgentSidePanelArea.railInset : 0,
-                rail: rail ? _rail : null,
+                rail: railAllowed ? _rail : null,
                 child: widget.child,
               ),
             ),
@@ -357,7 +360,9 @@ class _AgentSidePanelAreaState extends State<AgentSidePanelArea> {
                 key: const ValueKey('rail'),
                 left: atLeft ? AgentSidePanelArea.railRight : null,
                 right: atLeft ? null : AgentSidePanelArea.railRight,
-                top: widget.railTop ?? AgentSidePanelArea.defaultRailTop,
+                top:
+                    (widget.railTop ?? AgentSidePanelArea.defaultRailTop) +
+                    railLayout.topInset,
                 child: ChatRailReport(rail: _rail, child: widget.rail!),
               ),
             if (shown) ...[
@@ -445,9 +450,22 @@ class _AgentSidePanelAreaState extends State<AgentSidePanelArea> {
       // on the panel), for its keys.
       Listener(
         onPointerDown: (_) {
-          if (!_focusNode.hasFocus) {
-            _focusNode.requestFocus();
-          }
+          final focusNode = _focusNode;
+          if (focusNode.hasFocus) return;
+          // Wait for a descendant's own onPointerDown requestFocus (queued
+          // in the same microtask turn by FocusManager) before falling back
+          // to the panel node, otherwise this overwrites it.
+          scheduleMicrotask(() {
+            if (mounted &&
+                _shownHere &&
+                !widget.hidden &&
+                identical(focusNode, _focusNode) &&
+                focusNode.context != null &&
+                focusNode.canRequestFocus &&
+                !focusNode.hasFocus) {
+              focusNode.requestFocus();
+            }
+          });
         },
         child: Focus(
           focusNode: _focusNode,
@@ -591,16 +609,22 @@ class AgentSidePanelView extends StatelessWidget {
   /// on under theirs.
   static Color get _titleBorder => IdeTabStrip.border ?? AppColors.partBorder;
 
-  /// The repository whose changes show: the one picked of [repositories]
-  /// (their first until one is), else [git].
+  /// [repositories] with non-repository folders left out once any other is a
+  /// repository (or still loading).
+  List<(String root, IdeGitRepository git)> get _activeRepositories =>
+      ideActiveRepositories(repositories);
+
+  /// The repository whose changes show: the one picked of
+  /// [_activeRepositories] (their first until one is), else [git].
   IdeGitRepository? get _git {
     if (!_isWorkspace && repositories.isEmpty) return git;
+    final active = _activeRepositories;
     final picked = switch (session.root) {
       final root? => panel.repositoryOf(root),
       null => null,
     };
-    return repositories.where((r) => r.$1 == picked).firstOrNull?.$2 ??
-        repositories.firstOrNull?.$2;
+    return active.where((r) => r.$1 == picked).firstOrNull?.$2 ??
+        active.firstOrNull?.$2;
   }
 
   /// Every repository the changes page counts.
@@ -751,8 +775,11 @@ class AgentSidePanelView extends StatelessWidget {
                 watch: watchDirectory,
               ),
               root: explorer.root,
+              roots: roots,
               titleBorder: _titleBorder,
-              background: AppColors.code,
+              background: ThemeSurfaceStyle.current != null
+                  ? Colors.transparent
+                  : AppColors.code,
               titleActions: [
                 IdePaneAction(
                   icon: Codicons.close,
@@ -801,7 +828,7 @@ class AgentSidePanelView extends StatelessWidget {
                     IdePaneAction(
                       icon: Codicons.refresh,
                       tooltip: l10n.cmdRefreshExplorer,
-                      onPressed: () => unawaited(explorer.refresh()),
+                      onPressed: explorer.refresh,
                     ),
                     IdePaneAction(
                       icon: Codicons.collapseAll,
@@ -815,7 +842,9 @@ class AgentSidePanelView extends StatelessWidget {
                       ? _EmptyWorkspace(onAddFolder: onAddFolder)
                       : IdeExplorer(
                           key: ObjectKey(explorer),
-                          background: AppColors.code,
+                          background: ThemeSurfaceStyle.current != null
+                              ? Colors.transparent
+                              : AppColors.code,
                           controller: explorer,
                           local: local,
                           // The rows' colors and letters, as the IDE's.
@@ -832,6 +861,10 @@ class AgentSidePanelView extends StatelessWidget {
                               panel.open(session, FileOpenRequest(path)),
                           // A paste, rename or delete that failed.
                           onError: (error) => _showFileError(context, error),
+                          onOpenInTerminal: terminals == null
+                              ? null
+                              : _openInTerminal,
+                          onAddToChat: session.draft.insertFiles,
                         ),
                 ),
               ],
@@ -1091,6 +1124,17 @@ class AgentSidePanelView extends StatelessWidget {
       skipShell: terminalSkipShell,
       onOpenLink: onOpenTerminalLink,
     );
+  }
+
+  /// Open in Terminal, from the files' menu: a terminal started in
+  /// [folder], on the terminal page beside it, focused (as the IDE's
+  /// explorer opens one in its panel).
+  void _openInTerminal(String folder) {
+    final shell = terminals?.create(cwd: folder, activate: false);
+    if (shell == null) return;
+    (terminalHosts ?? _pageHosts).claim(shell, session);
+    panel.openTerminal(session, shell);
+    WidgetsBinding.instance.addPostFrameCallback((_) => shell.focus());
   }
 
   /// The plan the agent wrote, on its own: no list, its tab over it.
@@ -1394,6 +1438,7 @@ class AgentSidePanelView extends StatelessWidget {
     formatter: tab.request.local ? null : formatter,
     // Shown as a file, on this machine (see FileOpenScope.showLocal).
     files: tab.request.local ? _localFiles : files,
+    watchDirectory: tab.request.local ? null : watchDirectory,
     root: tab.request.local ? null : _rootOf(tab.path),
     readBytes: tab.request.local ? readFileBytes : readBytes,
     paths: tab.request.local ? null : paths,
@@ -1549,14 +1594,17 @@ class SidePanelRail extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([?session, ...gits, UsageLedger.current]),
-    builder: (context, _) => Container(
+    builder: (context, _) => OpticalHoverRim.card(
       key: const ValueKey('side-panel-rail'),
+      scale: SpecularScale.compact,
+      borderRadius: BorderRadius.circular(10),
+      showInnerTopHighlight: true,
       width: width,
       padding: const EdgeInsets.all(_padding),
-      decoration: BoxDecoration(
+      fallbackDecoration: ThicknessBorderDecoration.fromSurface(
         color: AppColors.surface,
-        border: Border.all(color: AppColors.partBorder),
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: 10,
+        isDark: Theme.of(context).brightness == Brightness.dark,
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -1929,7 +1977,13 @@ class _PageState extends State<_Page> {
                       position: DecorationPosition.foreground,
                       decoration: BoxDecoration(
                         border: Border(
-                          right: BorderSide(color: AppColors.partBorder),
+                          right: BorderSide(
+                            color:
+                                ThemeSurfaceStyle
+                                    .current
+                                    ?.cardHeaderDividerColor ??
+                                AppColors.partBorder,
+                          ),
                         ),
                       ),
                       child: widget.list,
@@ -2333,7 +2387,7 @@ class _SidePanelScmHost implements IdeScmHost {
 
   @override
   List<(String root, IdeGitRepository git)> get repositories =>
-      view.repositories;
+      view._activeRepositories;
 
   @override
   IdeGitRepository? get git => view._git;
@@ -2342,7 +2396,7 @@ class _SidePanelScmHost implements IdeScmHost {
   void selectRepository(IdeGitRepository git) {
     final root = view.session.root;
     if (root == null) return;
-    for (final (folder, of) in view.repositories) {
+    for (final (folder, of) in view._activeRepositories) {
       if (identical(of, git)) {
         view.panel.selectRepository(root, folder);
         return;

@@ -3,6 +3,7 @@
 
 #include <windows.h>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -85,6 +86,15 @@ class Win32Window {
 
   // Where the window goes back to out of full screen (only then).
   const WINDOWPLACEMENT& FullScreenRestore() const { return restore_; }
+
+  // Marks the hosted content for SwapChain resync and schedules ResyncContent()
+  // if the window is currently visible and not minimized (otherwise it runs as
+  // soon as the window is shown or activated).
+  void RequestResync(const char* reason);
+
+  // Requests a SwapChain resync on every visible, non-minimized Win32Window
+  // owned by the calling thread.
+  static void RequestResyncAllVisible(const char* reason);
 
   // Retrieves a class instance pointer for |window|, of a window it made (a
   // subclass handling a child window's messages this way finds the window
@@ -201,8 +211,13 @@ class Win32Window {
 
   // Moves the content to |rect|: how long that took, in milliseconds — as
   // long as the engine waits, or longer, when it gave up waiting for a frame
-  // of the new size.
-  long long MoveContent(const RECT& rect);
+  // of the new size — and whether another MoveContent re-entered while the
+  // engine pumped tasks waiting for that frame.
+  struct MoveResult {
+    long long waited_ms = 0;
+    bool reentered = false;
+  };
+  MoveResult MoveContent(const RECT& rect);
 
   // ResyncContent in |milliseconds|.
   void ScheduleResync(UINT milliseconds);
@@ -214,13 +229,30 @@ class Win32Window {
   HWND child_content_ = nullptr;
 
   // Whether the content may be out of step with the engine (see
-  // SizeContent), and how many times ResyncContent tried in vain since.
+  // SizeContent), how many times ResyncContent tried in vain since, and a
+  // monotonic generation bumped on every new resync request so an in-flight
+  // ResyncContent cannot clear a request that arrived re-entrantly.
   bool resync_pending_ = false;
   int resync_attempts_ = 0;
+  uint64_t resync_gen_ = 0;
+
+  // Nesting depth and monotonic counter of MoveContent calls, to detect
+  // re-entrant resizes triggered while the engine pumps its task runner
+  // during OnWindowSizeChanged (PollOnce).
+  int content_move_depth_ = 0;
+  uint64_t content_move_gen_ = 0;
 
   // Whether the user is moving or sizing the window: a resync waits for the
   // end.
   bool sizing_ = false;
+
+  // Whether WTSRegisterSessionNotification succeeded on window_handle_.
+  bool wts_registered_ = false;
+
+  // GUID_CONSOLE_DISPLAY_STATE registration and last observed state (0=off,
+  // 1=on, 2=dimmed) for Modern Standby / display-only power wakes.
+  HPOWERNOTIFY power_notify_ = nullptr;
+  std::optional<DWORD> display_power_state_;
 
   // See SetFullScreen: whether it is, and how it was before.
   bool full_screen_ = false;

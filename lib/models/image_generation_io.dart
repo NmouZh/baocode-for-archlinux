@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../network/http_timeout.dart';
 import '../network/network_proxy_io.dart';
 import '../network/tls.dart';
 import 'antigravity/antigravity_accounts_io.dart';
@@ -41,32 +42,42 @@ class ImageGenerator {
     ProviderModel model,
     ImageRequest request, {
     String? session,
+    void Function(ProviderAccount account)? onAccount,
   }) async {
     final route = await NetworkProxy.instance.resolve();
     final client = HttpClient(context: await upstreamSecurityContext())
       ..connectionTimeout = const Duration(seconds: 30)
       ..findProxy = route.findProxy;
     try {
-      final images = switch ((provider.protocol, model.kind)) {
+      final speaking = provider.speakingFor(model.id);
+      final images = switch ((speaking.protocol, model.kind)) {
         (ProviderProtocol.codex, _) => await _codex(
-          provider,
+          speaking,
           model,
           request,
           session,
+          onAccount: onAccount,
         ),
         (ProviderProtocol.antigravity, _) => await _antigravity(
-          provider,
+          speaking,
           model,
           request,
           session,
+          onAccount: onAccount,
+        ),
+        (ProviderProtocol.gemini, _) => await _gemini(
+          client,
+          speaking,
+          model,
+          request,
         ),
         (_, ModelKind.imageChat) => await _chat(
           client,
-          provider,
+          speaking,
           model,
           request,
         ),
-        _ => await _images(client, provider, model, request),
+        _ => await _images(client, speaking, model, request),
       };
       return [for (final image in images) await _fetched(client, image)];
     } on SocketException catch (error) {
@@ -150,8 +161,9 @@ class ImageGenerator {
     ModelProvider provider,
     ProviderModel model,
     ImageRequest request,
-    String? session,
-  ) async {
+    String? session, {
+    void Function(ProviderAccount account)? onAccount,
+  }) async {
     final endpoints = codex.endpoints;
     final edit = request.references.isNotEmpty;
     final url = edit ? endpoints.imageEdits : endpoints.imageGenerations;
@@ -176,6 +188,7 @@ class ImageGenerator {
       contentType: type,
       session: session,
       timeout: timeout,
+      onAccount: onAccount,
     );
     if (status < 400) return parseImagesResponse(_decode(text, url));
     if (status != 404 && status != 405) {
@@ -202,6 +215,7 @@ class ImageGenerator {
       session: session,
       events: true,
       timeout: timeout,
+      onAccount: onAccount,
     );
     if (answered >= 400) {
       throw UpstreamException(
@@ -219,8 +233,9 @@ class ImageGenerator {
     ModelProvider provider,
     ProviderModel model,
     ImageRequest request,
-    String? session,
-  ) async {
+    String? session, {
+    void Function(ProviderAccount account)? onAccount,
+  }) async {
     final body = antigravityImageRequest(request);
     final want = request.count < 1 ? 1 : request.count;
     final out = <GeneratedImage>[];
@@ -231,6 +246,7 @@ class ImageGenerator {
         body,
         session: session,
         timeout: timeout,
+        onAccount: onAccount,
       );
       if (status >= 400) {
         throw UpstreamException(
@@ -239,6 +255,38 @@ class ImageGenerator {
         );
       }
       out.addAll(parseAntigravityImages(events));
+    }
+    return out.length > want ? out.sublist(0, want) : out;
+  }
+
+  /// Through Gemini's `generateContent` endpoint with an API key.
+  Future<List<GeneratedImage>> _gemini(
+    HttpClient client,
+    ModelProvider provider,
+    ProviderModel model,
+    ImageRequest request,
+  ) async {
+    final url = UpstreamUrls.geminiEndpoint(
+      provider,
+      model: model.id,
+      stream: false,
+    );
+    if (url == null) {
+      throw const UpstreamException('The base URL is not an http(s) URL.');
+    }
+    final payload = utf8.encode(jsonEncode(antigravityImageRequest(request)));
+    final want = request.count < 1 ? 1 : request.count;
+    final out = <GeneratedImage>[];
+    for (var i = 0; i < want && out.length < want; i++) {
+      final text = await _post(
+        client,
+        provider,
+        model,
+        url,
+        payload,
+        ContentType.json,
+      );
+      out.addAll(parseAntigravityImages(text));
     }
     return out.length > want ? out.sublist(0, want) : out;
   }
@@ -266,27 +314,30 @@ class ImageGenerator {
     List<int> body,
     ContentType type,
   ) async {
-    final request = await client.postUrl(url);
-    upstreamHeaders(
-      provider,
-      await key(provider.id),
-    ).forEach(request.headers.set);
-    customUpstreamHeaders(
-      provider,
-      model: model.id,
-    ).forEach(request.headers.set);
-    request.headers
-      ..contentType = type
-      ..set(HttpHeaders.acceptHeader, 'application/json');
-    request.add(body);
-    final response = await request.close().timeout(timeout);
-    final text = await utf8.decodeStream(response).timeout(timeout);
-    if (response.statusCode >= 400) {
+    final apiKey = await key(provider.id);
+    final result = await fetchHttpText(
+      client,
+      'POST',
+      url,
+      timeout: timeout,
+      body: body,
+      prepare: (request) {
+        upstreamHeaders(provider, apiKey).forEach(request.headers.set);
+        customUpstreamHeaders(
+          provider,
+          model: model.id,
+        ).forEach(request.headers.set);
+        request.headers
+          ..contentType = type
+          ..set(HttpHeaders.acceptHeader, 'application/json');
+      },
+    );
+    if (result.statusCode >= 400) {
       throw UpstreamException(
-        '${upstreamErrorMessage(response.statusCode, text)} (POST $url)',
+        '${upstreamErrorMessage(result.statusCode, result.body)} (POST $url)',
       );
     }
-    return text;
+    return result.body;
   }
 
   /// [image] with its bytes: fetched, where it is a link.
@@ -296,17 +347,26 @@ class ImageGenerator {
   ) async {
     final url = image.url;
     if (image.bytes != null || url == null) return image;
-    final request = await client.getUrl(url);
-    final response = await request.close().timeout(timeout);
+    final response = await sendHttpRequest(
+      client,
+      'GET',
+      url,
+      timeout: timeout,
+    );
     if (response.statusCode >= 400) {
-      await response.drain<void>();
+      await drainHttpResponse(response);
       throw UpstreamException(
         'The picture could not be fetched: HTTP ${response.statusCode} '
         '(GET ${url.replace(query: '')})',
       );
     }
     final bytes = BytesBuilder(copy: false);
-    await for (final chunk in response.timeout(timeout)) {
+    await for (final chunk in watchHttpResponseStream(
+      response,
+      idleTimeout: timeout,
+      totalTimeout: timeout,
+      label: 'Image download ${url.host}',
+    )) {
       bytes.add(chunk);
       if (bytes.length > _maxBytes) {
         throw const UpstreamException('The picture is too large to fetch.');

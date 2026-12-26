@@ -61,7 +61,7 @@ class DartCoreTransport implements ClaudeCodeTransport {
       }
     }
     environment
-      ..addAll(ClaudeLaunch.environment)
+      ..addAll(ClaudeLaunch.environmentFor(base))
       ..addAll(ClaudeEnvironment.stateDirectory(base));
     await CoreRipgrep.addTo(environment);
     // Its commands run in the shell Settings → General → Command Line
@@ -86,16 +86,21 @@ class DartCoreTransport implements ClaudeCodeTransport {
       directories: launch.directories,
       flagSettings: launch.settings,
       sdkServers: launch.sdkServers,
-      // The app's servers' tools offered as well.
+      // The app's servers' tools offered as well; user servers are discovered
+      // at runtime, so keep every MCP tool by its `mcp__` prefix when enabled.
       tools: switch (launch.tools) {
         final tools? => [
           ...tools,
-          for (final server in launch.sdkServers) 'mcp__$server',
+          if (launch.userServers)
+            'mcp__'
+          else
+            for (final server in launch.sdkServers) 'mcp__$server',
         ],
         null => null,
       },
       // Only the app's servers then, as the CLI's --strict-mcp-config.
       strictMcpConfig: launch.tools != null && !launch.userServers,
+      canAsk: !launch.noQuestions,
       systemPrompt: launch.ownPrompt ? instructions ?? '' : null,
       coreSystemPrompt: customPrompt?.coreOverride,
       appendSystemPrompt: launch.ownPrompt ? null : appendedParts.join('\n\n'),
