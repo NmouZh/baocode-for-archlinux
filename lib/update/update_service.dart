@@ -84,8 +84,8 @@ class ManualUpdateRequired implements Exception {
   /// lazily to [defaultDownloadPage].
   // The public `downloadPage` name cannot be an initializing formal for
   // the private field it sets.
-  // ignore: prefer_initializing_formals
   const ManualUpdateRequired(this.reason, {Uri? downloadPage})
+    // ignore: prefer_initializing_formals
     : _downloadPage = downloadPage;
 
   /// The upstream download page: where macOS and Windows send the user.
