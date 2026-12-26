@@ -82,6 +82,9 @@ class ManualUpdateRequired implements Exception {
   /// Const like upstream's, so tests upstream adds with `const
   /// ManualUpdateRequired(...)` keep compiling; [downloadPage] defaults
   /// lazily to [defaultDownloadPage].
+  // The public `downloadPage` name cannot be an initializing formal for
+  // the private field it sets.
+  // ignore: prefer_initializing_formals
   const ManualUpdateRequired(this.reason, {Uri? downloadPage})
     : _downloadPage = downloadPage;
 
