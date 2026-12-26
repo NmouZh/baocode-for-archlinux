@@ -153,6 +153,14 @@ BaoCode 是独立项目，与 Anthropic 或 Google 无隶属关系，也未获�
 sudo pacman -U baocode-bin-1.9.5-1-x86_64.pkg.tar.zst   # aarch64 用 baocode-bin-1.9.5-1-aarch64.pkg.tar.zst
 ```
 
+GitHub 不可达时，可以在下载 URL 前加上 `https://gh-proxy.com/` 前缀，通过该镜像下载：
+
+```sh
+curl -LO "https://gh-proxy.com/https://github.com/NmouZh/baocode-for-archlinux/releases/download/v2.0.18/baocode-bin-2.0.18-1-x86_64.pkg.tar.zst"
+```
+
+应用内更新在直连 GitHub 失败时会自动回退到这个镜像。
+
 AUR 包发布后也可以：
 
 ```sh

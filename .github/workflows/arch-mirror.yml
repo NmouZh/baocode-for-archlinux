@@ -731,6 +731,11 @@ jobs:
             printf 'sudo pacman -U %s\n' "$install_asset"
             printf 'yay -S baocode-bin\n'
             printf '```\n\n'
+            printf 'Through the `https://gh-proxy.com/` mirror when GitHub is unreachable:\n\n```bash\n'
+            printf 'curl -LO "https://gh-proxy.com/https://github.com/%s/releases/download/%s/%s"\n' \
+              "$GITHUB_REPOSITORY" "$TAG" "$install_asset"
+            printf 'sudo pacman -U %s\n' "$install_asset"
+            printf '```\n\n'
             if [[ -n $plugin_tarball ]]; then
               plugin_name=$(basename "$plugin_tarball")
               printf '**DMS questions plugin (Arch)**\n\n'

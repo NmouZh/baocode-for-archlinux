@@ -155,6 +155,14 @@ From this fork's [GitHub Releases](https://github.com/NmouZh/baocode-for-archlin
 sudo pacman -U baocode-bin-1.9.5-1-x86_64.pkg.tar.zst   # aarch64: baocode-bin-1.9.5-1-aarch64.pkg.tar.zst
 ```
 
+When GitHub is unreachable, download the package through the `https://gh-proxy.com/` mirror by prefixing its URL:
+
+```sh
+curl -LO "https://gh-proxy.com/https://github.com/NmouZh/baocode-for-archlinux/releases/download/v2.0.18/baocode-bin-2.0.18-1-x86_64.pkg.tar.zst"
+```
+
+The in-app updater falls back to this mirror by itself when a direct request to GitHub fails.
+
 Or, once the AUR package is published:
 
 ```sh

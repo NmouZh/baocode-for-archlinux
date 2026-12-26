@@ -99,7 +99,7 @@ dms ipc call plugins enable baocodeQuestions
 - 下载到的包名与 pacman 报告的包名不一致。
 - 系统里没有 `/usr/bin/pkexec`。
 
-手动更新时，按架构和已装包下载对应资产，再执行 `sudo pacman -U <文件>`。
+手动更新时，按架构和已装包下载对应资产，再执行 `sudo pacman -U <文件>`。GitHub 不可达时，在资产 URL 前加 `https://gh-proxy.com/` 前缀下载（例如 `https://gh-proxy.com/https://github.com/NmouZh/baocode-for-archlinux/releases/download/v2.0.18/baocode-bin-2.0.18-1-x86_64.pkg.tar.zst`）；应用内更新的检查与下载同样会在直连失败后自动回退到该镜像。
 
 `BAOCODE_UPDATE_URL` 覆盖仍然有效且优先：在 Linux 上设为非空值后，应用改用该 URL 指向的清单，不再走 fork Releases 后端；清单同源的下载链接也会被接受，便于发布前本地验证。设置该变量时 debug 构建也会启用更新。未设置覆盖时，Linux 使用 fork Releases；macOS 与 Windows 仍使用上游签名清单。
 
