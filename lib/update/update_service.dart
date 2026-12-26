@@ -79,15 +79,20 @@ abstract interface class PreparedUpdate {
 /// Linux: not a pacman package, or no pkexec): the user downloads the new
 /// version from [downloadPage].
 class ManualUpdateRequired implements Exception {
-  ManualUpdateRequired(this.reason, {Uri? downloadPage})
-    : downloadPage = downloadPage ?? defaultDownloadPage;
+  /// Const like upstream's, so tests upstream adds with `const
+  /// ManualUpdateRequired(...)` keep compiling; [downloadPage] defaults
+  /// lazily to [defaultDownloadPage].
+  const ManualUpdateRequired(this.reason, {Uri? downloadPage})
+    : _downloadPage = downloadPage;
 
   /// The upstream download page: where macOS and Windows send the user.
   static final defaultDownloadPage = Uri.parse('https://baocode.dev/download');
 
+  final Uri? _downloadPage;
+
   /// Where the user gets the new version by hand: Linux's fork releases,
   /// the upstream page elsewhere.
-  final Uri downloadPage;
+  Uri get downloadPage => _downloadPage ?? defaultDownloadPage;
 
   final String reason;
 
