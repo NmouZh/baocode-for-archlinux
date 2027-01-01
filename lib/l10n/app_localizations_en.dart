@@ -16758,7 +16758,17 @@ class AppLocalizationsEn extends AppLocalizations {
   String get voiceFinalizing => 'Finalizing…';
 
   @override
-  String get voiceReleaseSpaceHint => 'Release Space to finish · Esc to cancel';
+  String get composerVoiceStart => 'Voice input (hold Space to talk)';
+
+  @override
+  String get composerVoiceFinish => 'Finish voice input';
+
+  @override
+  String get composerVoiceCancel => 'Cancel voice input';
+
+  @override
+  String get voiceReleaseSpaceHint =>
+      'Release Space or click the mic to finish · Esc to cancel';
 
   @override
   String get voiceMicPermissionDenied =>

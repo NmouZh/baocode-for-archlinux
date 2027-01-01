@@ -1401,6 +1401,7 @@ class ChatComposerState extends State<ChatComposer>
   VoiceInputController? _attachedVoice;
   Timer? _spaceHoldTimer;
   bool _spaceHeld = false;
+  bool _voiceLatched = false;
   bool _voiceSessionOwned = false;
   bool _voiceFinishing = false;
   bool _voiceEditing = false;
@@ -1411,10 +1412,16 @@ class ChatComposerState extends State<ChatComposer>
   int _voiceInsertEnd = 0;
   int _voiceGen = 0;
 
+  bool get _voiceAvailable =>
+      widget.voiceController != null || VoiceRuntime.supported;
+
+  bool get _canStartVoiceButton =>
+      !_polishing && !_voiceSessionOwned && _voiceAvailable;
+
   bool get _canStartVoiceHold {
     if (!_focusNode.hasFocus || _isComposing || _polishing) return false;
     if (_trigger != null || FloatingRegistry.isPopoverOpen) return false;
-    if (widget.voiceController == null && !VoiceRuntime.supported) return false;
+    if (!_voiceAvailable) return false;
     final kb = HardwareKeyboard.instance;
     if (kb.isControlPressed ||
         kb.isAltPressed ||
@@ -1478,11 +1485,54 @@ class ChatComposerState extends State<ChatComposer>
       _cancelPendingSpaceHold();
       return;
     }
+    _startVoiceSession(voice, start: start, end: end, latched: false);
+  }
 
+  /// Starts voice from the microphone button: no trigger space is inserted,
+  /// and the session stays live until the button is tapped again or Esc.
+  void _toggleVoiceFromButton() {
+    final voice = _attachedVoice;
+    if (_voiceSessionOwned && voice != null) {
+      if (voice.isFinalizing) return;
+      if (voice.isListening) {
+        unawaited(_finishVoiceInput());
+      } else {
+        _cancelVoiceInput();
+      }
+      return;
+    }
+    if (!_canStartVoiceButton) return;
+    final selected = widget.voiceController ?? VoiceRuntime.shared();
+    if (selected == null) return;
+    _cancelPendingSpaceHold();
+    if (_trigger != null) _closeMenu();
+    _focusNode.requestFocus();
+    final text = _controller.text;
+    final selection = _controller.selection;
+    final start = selection.isValid
+        ? selection.start.clamp(0, text.length)
+        : text.length;
+    final end = selection.isValid
+        ? selection.end.clamp(start, text.length)
+        : start;
+    _preVoiceText = text;
+    _preVoiceSelection = selection.isValid
+        ? selection
+        : TextSelection.collapsed(offset: text.length);
+    _startVoiceSession(selected, start: start, end: end, latched: true);
+  }
+
+  void _startVoiceSession(
+    VoiceInputController voice, {
+    required int start,
+    required int end,
+    required bool latched,
+  }) {
     final gen = ++_voiceGen;
     _voiceInsertStart = start;
     _voiceInsertEnd = end;
     _voiceMutatedText = false;
+    _voiceLatched = latched;
     _voiceSessionOwned = true;
     if (!identical(_attachedVoice, voice)) {
       _attachedVoice?.removeListener(_handleVoiceChanged);
@@ -1499,7 +1549,10 @@ class ChatComposerState extends State<ChatComposer>
     final started = await voice.start(
       uiLocaleTag: localeTag,
       shouldStartRecording: () =>
-          mounted && _voiceSessionOwned && _voiceGen == gen && _spaceHeld,
+          mounted &&
+          _voiceSessionOwned &&
+          _voiceGen == gen &&
+          (_spaceHeld || _voiceLatched),
     );
     if (!mounted || !_voiceSessionOwned || _voiceGen != gen) return;
     if (!started) {
@@ -1616,6 +1669,7 @@ class ChatComposerState extends State<ChatComposer>
     _voiceFinishing = false;
     _voiceMutatedText = false;
     _spaceHeld = false;
+    _voiceLatched = false;
     _spaceHoldTimer?.cancel();
     _spaceHoldTimer = null;
     _preVoiceText = null;
@@ -2421,6 +2475,7 @@ class ChatComposerState extends State<ChatComposer>
       _polishing,
       _voiceSessionOwned,
       _attachedVoice,
+      widget.voiceController,
       ComposerPolishSetting.current(),
       l10n,
       themeColors,
@@ -2952,6 +3007,14 @@ class ChatComposerState extends State<ChatComposer>
                 SizedBox(width: actionGap),
               ],
               if (!optical) const SizedBox(width: 2),
+              if (_voiceAvailable) ...[
+                _VoiceButton(
+                  voice: _voiceSessionOwned ? _attachedVoice : null,
+                  canStart: _canStartVoiceButton,
+                  onTap: _toggleVoiceFromButton,
+                ),
+                SizedBox(width: actionGap),
+              ],
               if (_showsCompanionOrchestratorStop) ...[
                 _SendButton(
                   streaming: true,
@@ -3099,6 +3162,126 @@ class _PolishButton extends StatelessWidget {
                         ? AppColors.textPrimary
                         : colors['icon.foreground'],
                   ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The composer's microphone button: starts voice input without holding
+/// Space, finishes it when tapped again while listening, and cancels a
+/// model download while one is running.
+class _VoiceButton extends StatelessWidget {
+  const _VoiceButton({
+    required this.voice,
+    required this.canStart,
+    required this.onTap,
+  });
+
+  final VoiceInputController? voice;
+  final bool canStart;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final active = voice;
+    if (active == null) {
+      return _button(
+        context,
+        icon: Codicons.mic,
+        tooltip: context.l10n.composerVoiceStart,
+        emphasized: false,
+        onTap: canStart ? onTap : null,
+      );
+    }
+    return ListenableBuilder(
+      listenable: active,
+      builder: (context, _) {
+        final l10n = context.l10n;
+        if (active.isFinalizing) {
+          return _button(
+            context,
+            icon: Codicons.micFilled,
+            tooltip: l10n.voiceFinalizing,
+            emphasized: true,
+            onTap: null,
+          );
+        }
+        if (active.isListening) {
+          return _button(
+            context,
+            icon: Codicons.micFilled,
+            tooltip: l10n.composerVoiceFinish,
+            emphasized: true,
+            onTap: onTap,
+          );
+        }
+        if (active.isDownloading || active.downloadProgress != null) {
+          return _button(
+            context,
+            icon: Codicons.micDownload,
+            tooltip: l10n.composerVoiceCancel,
+            emphasized: true,
+            onTap: onTap,
+          );
+        }
+        return _button(
+          context,
+          icon: Codicons.mic,
+          tooltip: l10n.composerVoiceStart,
+          emphasized: false,
+          onTap: canStart ? onTap : null,
+        );
+      },
+    );
+  }
+
+  Widget _button(
+    BuildContext context, {
+    required IconData icon,
+    required String tooltip,
+    required bool emphasized,
+    required VoidCallback? onTap,
+  }) {
+    final colors = themeColors;
+    final optical = ThemeSurfaceStyle.current != null;
+    return IdeHover(
+      message: tooltip,
+      child: HoverBuilder(
+        cursor: onTap != null
+            ? SystemMouseCursors.click
+            : SystemMouseCursors.basic,
+        builder: (context, hovered) => GestureDetector(
+          key: const Key('voice-mic-button'),
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (_) {},
+          onTap: onTap,
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.ghost,
+            hovered: hovered,
+            enabled: onTap != null,
+            width: optical ? 24 : 23,
+            height: optical ? 24 : 22,
+            alignment: Alignment.center,
+            borderRadius: BorderRadius.circular(optical ? 12 : 5),
+            fallbackDecoration: BoxDecoration(
+              color: emphasized
+                  ? AppColors.accent.withValues(alpha: hovered ? 0.22 : 0.14)
+                  : hovered && onTap != null
+                  ? colors['toolbar.hoverBackground']
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(5),
+            ),
+            child: Icon(
+              icon,
+              size: 14,
+              color: emphasized
+                  ? AppColors.accent
+                  : onTap == null
+                  ? AppColors.textFaint
+                  : colors['icon.foreground'],
+            ),
           ),
         ),
       ),

@@ -16756,7 +16756,17 @@ class AppLocalizationsVi extends AppLocalizations {
   String get voiceFinalizing => 'Đang hoàn tất…';
 
   @override
-  String get voiceReleaseSpaceHint => 'Thả Space để xong · Esc để hủy';
+  String get composerVoiceStart => 'Nhập giọng nói (giữ Space để nói)';
+
+  @override
+  String get composerVoiceFinish => 'Hoàn tất nhập giọng nói';
+
+  @override
+  String get composerVoiceCancel => 'Hủy nhập giọng nói';
+
+  @override
+  String get voiceReleaseSpaceHint =>
+      'Thả Space hoặc bấm mic để xong · Esc để hủy';
 
   @override
   String get voiceMicPermissionDenied =>

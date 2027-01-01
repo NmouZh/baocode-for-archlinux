@@ -713,4 +713,93 @@ void main() {
       expect(c2.text, 'typed during failure');
     },
   );
+
+  testWidgets(
+    'mic button starts voice input without holding Space and finishes on second tap',
+    (tester) async {
+      final capture = _TestCapture();
+      final asr = _TestAsr()
+        ..pushEvents = const [
+          VoicePartialEvent(
+            open: [VoiceWord(text: 'Hello', start: 0, end: 0.2)],
+            tail: [VoiceWord(text: 'world', start: 0.2, end: 0.4)],
+          ),
+        ]
+        ..finishEvents = const [
+          VoiceCommitEvent([
+            VoiceWord(text: 'Hello', start: 0, end: 0.2),
+            VoiceWord(text: 'world.', start: 0.2, end: 0.5),
+          ]),
+        ];
+      final voice = VoiceInputController(
+        capture: capture,
+        models: _TestModels(),
+        asr: asr,
+        lid: _TestLid(),
+        languagePreference: MemoryVoiceLanguagePreference('en'),
+      );
+      addTearDown(voice.dispose);
+
+      final (:controller, otherFocus: _) = await pumpComposer(
+        tester,
+        voice: voice,
+      );
+      controller.replace(
+        0,
+        0,
+        'Say ',
+        selection: const TextSelection.collapsed(offset: 4),
+      );
+      await tester.pump();
+
+      await tester.tap(find.byKey(const Key('voice-mic-button')));
+      await tester.pump();
+      await tester.pump();
+
+      expect(voice.isListening, isTrue);
+      expect(find.byKey(const Key('voice-status-strip')), findsOneWidget);
+      expect(controller.text, 'Say ');
+
+      capture.emitAudio(rms: 0.4);
+      await tester.pump();
+      await tester.pump();
+      expect(controller.text, 'Say Hello world');
+
+      await tester.tap(find.byKey(const Key('voice-mic-button')));
+      await tester.pump();
+      await tester.pump();
+
+      expect(controller.text, 'Say Hello world.');
+      expect(voice.isIdle, isTrue);
+      expect(find.byKey(const Key('voice-status-strip')), findsNothing);
+    },
+  );
+
+  testWidgets('mic button cancels a first-time model download', (tester) async {
+    final gate = Completer<void>();
+    final voice = VoiceInputController(
+      capture: _TestCapture(),
+      models: _TestModels(downloadGate: gate),
+      asr: _TestAsr(),
+      lid: _TestLid(),
+      languagePreference: MemoryVoiceLanguagePreference(),
+    );
+    addTearDown(voice.dispose);
+
+    await pumpComposer(tester, voice: voice);
+    await tester.tap(find.byKey(const Key('voice-mic-button')));
+    await tester.pump();
+    await tester.pump();
+
+    expect(voice.isDownloading, isTrue);
+    expect(find.byKey(const Key('voice-status-strip')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('voice-mic-button')));
+    gate.complete();
+    await tester.pump();
+    await tester.pump();
+
+    expect(voice.isIdle, isTrue);
+    expect(find.byKey(const Key('voice-status-strip')), findsNothing);
+  });
 }

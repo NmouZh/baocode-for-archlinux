@@ -27156,10 +27156,28 @@ abstract class AppLocalizations {
   /// **'Finalizing…'**
   String get voiceFinalizing;
 
+  /// No description provided for @composerVoiceStart.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice input (hold Space to talk)'**
+  String get composerVoiceStart;
+
+  /// No description provided for @composerVoiceFinish.
+  ///
+  /// In en, this message translates to:
+  /// **'Finish voice input'**
+  String get composerVoiceFinish;
+
+  /// No description provided for @composerVoiceCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel voice input'**
+  String get composerVoiceCancel;
+
   /// No description provided for @voiceReleaseSpaceHint.
   ///
   /// In en, this message translates to:
-  /// **'Release Space to finish · Esc to cancel'**
+  /// **'Release Space or click the mic to finish · Esc to cancel'**
   String get voiceReleaseSpaceHint;
 
   /// No description provided for @voiceMicPermissionDenied.

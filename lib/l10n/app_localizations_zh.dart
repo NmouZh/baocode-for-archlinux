@@ -15774,7 +15774,16 @@ class AppLocalizationsZh extends AppLocalizations {
   String get voiceFinalizing => '正在整理…';
 
   @override
-  String get voiceReleaseSpaceHint => '松开空格完成 · Esc 取消';
+  String get composerVoiceStart => '语音输入（按住空格说话）';
+
+  @override
+  String get composerVoiceFinish => '完成语音输入';
+
+  @override
+  String get composerVoiceCancel => '取消语音输入';
+
+  @override
+  String get voiceReleaseSpaceHint => '松开空格或点麦克风完成 · Esc 取消';
 
   @override
   String get voiceMicPermissionDenied => '麦克风权限被拒绝，请在系统隐私设置中允许 BaoCode 使用麦克风。';
