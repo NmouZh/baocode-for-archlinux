@@ -29,6 +29,8 @@ class _Server {
   final Map<String, Uint8List> files = {};
   final Map<String, int> statuses = {};
   final List<String> requests = [];
+  final List<String> rangeHeaders = [];
+  bool ignoreRanges = false;
 
   String get base => 'http://127.0.0.1:${_server.port}';
 
@@ -47,6 +49,28 @@ class _Server {
       return;
     }
     if (files[path] case final file?) {
+      final range = request.headers.value(HttpHeaders.rangeHeader);
+      if (range != null) {
+        rangeHeaders.add(range);
+        final match = ignoreRanges
+            ? null
+            : RegExp(r'^bytes=(\d+)-(\d+)$').firstMatch(range);
+        if (match != null) {
+          final start = int.parse(match.group(1)!);
+          final end = int.parse(match.group(2)!);
+          if (start >= 0 && end >= start && end < file.length) {
+            response.statusCode = HttpStatus.partialContent;
+            response.headers.set(
+              HttpHeaders.contentRangeHeader,
+              'bytes $start-$end/${file.length}',
+            );
+            response.contentLength = end - start + 1;
+            response.add(file.sublist(start, end + 1));
+            await response.close();
+            return;
+          }
+        }
+      }
       response.contentLength = file.length;
       response.add(file);
     } else {
@@ -113,12 +137,21 @@ void main() {
     String? path,
     int? size,
     String? digest,
+    Uint8List? data,
   }) => _assetJson(
     url: server.url(path ?? name),
     name: name,
-    size: size ?? bytes.length,
-    digest: digest ?? 'sha256:${shaOf(bytes)}',
+    size: size ?? (data ?? bytes).length,
+    digest: digest ?? 'sha256:${shaOf(data ?? bytes)}',
   );
+
+  Uint8List patternBytes(int length) {
+    final data = Uint8List(length);
+    for (var i = 0; i < length; i++) {
+      data[i] = i % 251;
+    }
+    return data;
+  }
 
   GitHubUpdateBackend backendFor({
     String? packageName = 'baocode-bin',
@@ -505,6 +538,54 @@ void main() {
       expect(files(), [
         p.join('1.9.5+1', 'baocode-bin-1.9.5-1-x86_64.pkg.tar.zst'),
       ]);
+    });
+
+    test('a large download is fetched in parallel ranges', () async {
+      final name = 'baocode-bin-1.9.5-1-x86_64.pkg.tar.zst';
+      final large = patternBytes(2 << 20);
+      server.files[_route(server.url(name))] = large;
+      serveReleases([
+        _releaseJson(
+          tag: 'v1.9.5',
+          assets: [assetOf(data: large)],
+        ),
+      ]);
+      final release = await downloadedRelease();
+      server.requests.clear();
+      server.rangeHeaders.clear();
+
+      final progress = <int>[];
+      final path = await backend.download(
+        release,
+        onProgress: (received, total) => progress.add(received),
+      );
+      expect(await File(path).readAsBytes(), large);
+      expect(server.requests, hasLength(8));
+      expect(server.requests.toSet(), {_route(server.url(name))});
+      expect(server.rangeHeaders, hasLength(8));
+      expect(progress.last, large.length);
+      expect(files(), [p.join('1.9.5+1', name)]);
+    });
+
+    test('a route that ignores Range downloads as one stream', () async {
+      final name = 'baocode-bin-1.9.5-1-x86_64.pkg.tar.zst';
+      final large = patternBytes(2 << 20);
+      server.files[_route(server.url(name))] = large;
+      server.ignoreRanges = true;
+      serveReleases([
+        _releaseJson(
+          tag: 'v1.9.5',
+          assets: [assetOf(data: large)],
+        ),
+      ]);
+      final release = await downloadedRelease();
+      server.requests.clear();
+      server.rangeHeaders.clear();
+
+      final path = await backend.download(release);
+      expect(await File(path).readAsBytes(), large);
+      expect(server.requests, [_route(server.url(name))]);
+      expect(server.rangeHeaders, hasLength(1));
     });
 
     test('a direct 5xx is retried through gh-proxy.com', () async {

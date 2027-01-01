@@ -353,7 +353,30 @@ class GitHubUpdateBackend
   }
 
   /// Fetches [url] into [part], overwriting what an earlier route wrote.
+  ///
+  /// A file of [parallelThreshold] bytes or more is fetched in parallel
+  /// ranges: one connection can be throttled by the route (GitHub itself or
+  /// a mirror), while several together finish it much sooner. A route that
+  /// ignores Range answers the first request with the whole file, which is
+  /// written as one stream; smaller files take that path from the start.
   Future<void> _fetch(
+    Uri url,
+    File part,
+    int total,
+    void Function(int received, int total)? onProgress,
+  ) async {
+    if (total >= parallelThreshold) {
+      final done = await _fetchInRanges(url, part, total, onProgress);
+      if (done) return;
+    }
+    await _fetchStream(url, part, total, onProgress);
+  }
+
+  /// From here up, a download is split across [parallelConnections].
+  static const parallelThreshold = 1 << 20;
+  static const parallelConnections = 8;
+
+  Future<void> _fetchStream(
     Uri url,
     File part,
     int total,
@@ -367,28 +390,221 @@ class GitHubUpdateBackend
         await response.drain<void>();
         throw _HttpStatusException(response.statusCode, url);
       }
-      final sink = part.openWrite(mode: FileMode.write);
-      var received = 0;
-      try {
-        await for (final chunk in response.timeout(timeout)) {
-          received += chunk.length;
-          if (received > total) {
-            throw const _VerificationFailure(
-              'The download is larger than it should be',
-            );
-          }
-          sink.add(chunk);
-          onProgress?.call(received, total);
-        }
-      } finally {
-        await sink.close();
-      }
+      await _writeStream(response, part, total, onProgress);
     } on _VerificationFailure {
       await _deleteQuietly(part);
       rethrow;
     } finally {
       client.close(force: true);
     }
+  }
+
+  /// Writes a whole [response] body to [part].
+  Future<void> _writeStream(
+    HttpClientResponse response,
+    File part,
+    int total,
+    void Function(int received, int total)? onProgress,
+  ) async {
+    final sink = part.openWrite(mode: FileMode.write);
+    var received = 0;
+    try {
+      await for (final chunk in response.timeout(timeout)) {
+        received += chunk.length;
+        if (received > total) {
+          throw const _VerificationFailure(
+            'The download is larger than it should be',
+          );
+        }
+        sink.add(chunk);
+        onProgress?.call(received, total);
+      }
+    } finally {
+      await sink.close();
+    }
+  }
+
+  /// Fetches [url] in [parallelConnections] ranges into [part]. Returns
+  /// false when the route does not serve ranges, so the caller can stream
+  /// it instead.
+  Future<bool> _fetchInRanges(
+    Uri url,
+    File part,
+    int total,
+    void Function(int received, int total)? onProgress,
+  ) async {
+    final count = parallelConnections;
+    final chunkSize = (total + count - 1) ~/ count;
+    final chunks = <({int start, int end})>[];
+    for (var i = 0; i < count; i++) {
+      final start = i * chunkSize;
+      if (start >= total) break;
+      final end = start + chunkSize > total ? total - 1 : start + chunkSize - 1;
+      chunks.add((start: start, end: end));
+    }
+    if (chunks.length < 2) return false;
+    final client = _newClient()..maxConnectionsPerHost = chunks.length;
+    final files = [
+      for (var i = 0; i < chunks.length; i++) File('${part.path}.chunk$i'),
+    ];
+    Object? failure;
+    StackTrace? failureStack;
+    var received = 0;
+    void report(int bytes) {
+      received += bytes;
+      onProgress?.call(received, total);
+    }
+
+    Future<void> readChunk(HttpClientResponse response, int index) async {
+      final expected = chunks[index].end - chunks[index].start + 1;
+      final sink = files[index].openWrite(mode: FileMode.write);
+      var got = 0;
+      try {
+        await for (final chunk in response.timeout(timeout)) {
+          if (failure != null) return;
+          got += chunk.length;
+          if (got > expected) {
+            throw const _VerificationFailure(
+              'The download is larger than it should be',
+            );
+          }
+          sink.add(chunk);
+          report(chunk.length);
+        }
+      } finally {
+        await sink.close();
+      }
+      if (failure != null) return;
+      if (got != expected) {
+        throw HttpException(
+          'The download ended after $got of $expected bytes',
+          uri: url,
+        );
+      }
+    }
+
+    void fail(Object error, StackTrace stack) {
+      if (failure != null) return;
+      failure = error;
+      failureStack = stack;
+      client.close(force: true);
+    }
+
+    try {
+      HttpClientResponse? first;
+      try {
+        first = await _openRange(
+          client,
+          url,
+          chunks[0].start,
+          chunks[0].end,
+          total,
+        );
+      } on Object catch (error, stack) {
+        fail(error, stack);
+      }
+      if (failure != null) {
+        Error.throwWithStackTrace(failure!, failureStack!);
+      }
+      if (first == null) return false;
+      if (first.statusCode == HttpStatus.ok) {
+        // The route ignores Range: the whole file is already here.
+        await _writeStream(first, part, total, onProgress);
+        return true;
+      }
+      final workers = <Future<void>>[];
+      workers.add(() async {
+        try {
+          await readChunk(first!, 0);
+        } on Object catch (error, stack) {
+          fail(error, stack);
+        }
+      }());
+      for (var i = 1; i < chunks.length; i++) {
+        final index = i;
+        workers.add(() async {
+          try {
+            final response = await _openRange(
+              client,
+              url,
+              chunks[index].start,
+              chunks[index].end,
+              total,
+            );
+            if (response == null ||
+                response.statusCode != HttpStatus.partialContent) {
+              if (response != null) await response.drain<void>();
+              throw HttpException('The route stopped serving ranges', uri: url);
+            }
+            await readChunk(response, index);
+          } on Object catch (error, stack) {
+            fail(error, stack);
+          }
+        }());
+      }
+      await Future.wait(workers);
+      if (failure != null) {
+        Error.throwWithStackTrace(failure!, failureStack!);
+      }
+      final sink = part.openWrite(mode: FileMode.write);
+      try {
+        for (final file in files) {
+          await sink.addStream(file.openRead());
+        }
+      } finally {
+        await sink.close();
+      }
+      return true;
+    } on _VerificationFailure {
+      await _deleteQuietly(part);
+      rethrow;
+    } finally {
+      client.close(force: true);
+      for (final file in files) {
+        await _deleteQuietly(file);
+      }
+    }
+  }
+
+  /// Opens [url] for bytes [start]..[end] of [total]. A 200 response is
+  /// returned as the whole file; null when the route cannot serve the range.
+  Future<HttpClientResponse?> _openRange(
+    HttpClient client,
+    Uri url,
+    int start,
+    int end,
+    int total,
+  ) async {
+    final request = await client.getUrl(url).timeout(timeout);
+    request.headers.set(HttpHeaders.rangeHeader, 'bytes=$start-$end');
+    final response = await request.close().timeout(timeout);
+    if (response.statusCode == HttpStatus.partialContent) {
+      final range = response.headers.value(HttpHeaders.contentRangeHeader);
+      if (range != null && _rangeMatches(range, start, end, total)) {
+        return response;
+      }
+      await response.drain<void>();
+      return null;
+    }
+    if (response.statusCode == HttpStatus.ok) return response;
+    await response.drain<void>();
+    if (response.statusCode == HttpStatus.requestedRangeNotSatisfiable) {
+      return null;
+    }
+    throw _HttpStatusException(response.statusCode, url);
+  }
+
+  /// Whether a `Content-Range` header is bytes [start]..[end] of [total].
+  static bool _rangeMatches(String header, int start, int end, int total) {
+    final match = RegExp(r'^bytes (\d+)-(\d+)/(\d+|\*)$')
+        .firstMatch(header.trim());
+    if (match == null) return false;
+    final from = int.parse(match.group(1)!);
+    final to = int.parse(match.group(2)!);
+    final length = match.group(3)!;
+    return from == start &&
+        to == end &&
+        (length == '*' || int.parse(length) == total);
   }
 
   @override
