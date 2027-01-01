@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:flutter/widgets.dart';
 
@@ -41,8 +42,9 @@ abstract interface class AgentKernel {
   void prepare();
 
   /// Frees what it holds while idle and out of view; it starts again when
-  /// next used.
-  void release();
+  /// next used. When [force] is true, tears down the runtime immediately even
+  /// while busy (e.g. a killed or paused background worker).
+  void release({bool force = false});
 
   void dispose();
 
@@ -365,6 +367,11 @@ abstract interface class RunsBackgroundTasks {
 
 /// Takes messages while busy, and runs them in turn.
 abstract interface class QueuesMessages {
+  /// Whether this kernel itself transitions queued prompts into composer hold
+  /// (via [ItemRemoved.hold]) when a turn ends abnormally, so [ChatSession]
+  /// does not race it with a duplicate cancellation pass.
+  bool get holdsQueuedOnError;
+
   /// Takes back a queued message not yet started; completes with whether
   /// it was (it may have started meanwhile).
   Future<bool> cancelQueued(String turnId);
@@ -482,6 +489,21 @@ abstract interface class ManagesMcpServers {
   /// Signs in to a server that needs it: the page where the user does,
   /// or null when there is nothing for them to do.
   Future<Uri?> authenticateMcpServer(String name);
+}
+
+/// Exposes BaoCode's in-process SDK MCP tools (such as `session_read`).
+abstract interface class ExposesSdkTools {
+  bool get exposesSdkTools;
+}
+
+/// Implemented by an [AgentKernel] that has pre-allocated a session id for a
+/// brand-new launch before the backend confirms [AgentKernel.sessionId].
+///
+/// Kept separate from [AgentKernel.sessionId] so listeners such as titlers
+/// and remote bridges continue to see `null` until the authoritative id
+/// arrives, while [Workspace] can deduplicate disk scans immediately.
+abstract interface class HasPendingSessionId {
+  String? get pendingSessionId;
 }
 
 // --- Sessions ------------------------------------------------------------------
@@ -606,6 +628,9 @@ mixin KernelEventSource {
   final StreamController<KernelEvent> _events = StreamController.broadcast(
     sync: true,
   );
+  final Queue<KernelEvent> _pendingEvents = Queue<KernelEvent>();
+  bool _emitting = false;
+  bool _closing = false;
   int _seq = 0;
 
   Stream<KernelEvent> get events => _events.stream;
@@ -613,13 +638,36 @@ mixin KernelEventSource {
   int get nextSeq => ++_seq;
 
   void emit(KernelEvent event) {
-    if (!_events.isClosed) _events.add(event);
+    if (_closing || _events.isClosed) return;
+    if (_emitting) {
+      _pendingEvents.addLast(event);
+      return;
+    }
+    _emitting = true;
+    try {
+      _events.add(event);
+      while (!_closing && !_events.isClosed && _pendingEvents.isNotEmpty) {
+        _events.add(_pendingEvents.removeFirst());
+      }
+    } finally {
+      _emitting = false;
+      _pendingEvents.clear();
+      if (_closing && !_events.isClosed) {
+        _events.close();
+      }
+    }
   }
 
   /// Tells listeners the kernel's own state changed.
   void emitInfoChanged() => emit(KernelInfoChanged(nextSeq));
 
-  void closeEvents() => _events.close();
+  void closeEvents() {
+    _closing = true;
+    _pendingEvents.clear();
+    if (!_emitting && !_events.isClosed) {
+      _events.close();
+    }
+  }
 }
 
 /// A [KernelChoiceSource] over a list the kernel keeps, for kernels that

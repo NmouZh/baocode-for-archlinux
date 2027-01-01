@@ -18,6 +18,13 @@ import '../kernel/kernel_types.dart' show KernelOption;
 import '../kernel/queued_messages.dart';
 import '../link/chat_codec.dart';
 import '../link/link_platform.dart';
+import '../orchestrator/orchestrator_board.dart'
+    show
+        OrchestratorCoordinatorBlock,
+        OrchestratorCoordinatorBlockKind,
+        OrchestratorStallAlert;
+import '../orchestrator/orchestrator_runtime.dart' show OrchestratorRuntime;
+import '../orchestrator/orchestrator_tools.dart' show OrchestratorTools;
 import '../workspace/preference_store.dart';
 import '../workspace/workspace.dart';
 import 'bot.dart';
@@ -131,6 +138,9 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
   /// Since when each agent at work has run; and those told of already.
   final Map<AgentThread, DateTime> _runningSince = {};
   final Set<AgentThread> _toldRunning = {};
+  final Map<AgentThread, int> _toldStallSeq = {};
+  final Map<AgentThread, (OrchestratorCoordinatorBlockKind, String, DateTime)>
+  _toldCoordinatorBlock = {};
   Timer? _runningTimer;
 
   bool _started = false;
@@ -138,6 +148,11 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
   /// Each bot's conversation followed, for the phones to hear of each of
   /// its messages (not only of its turns' ends): what it was at last.
   final Map<ChatSession, VoidCallback> _followed = {};
+
+  /// Live orchestrator runtimes watched directly so structural changes
+  /// (worker waitingOnUser, stallAlert, coordinatorBlock) trigger [_watch]
+  /// even when [Workspace]'s sidebar snapshot does not change.
+  final Map<OrchestratorRuntime, VoidCallback> _watchedOrchestrators = {};
 
   Future<void> start() async {
     final root = folders.root;
@@ -206,6 +221,11 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
       session.removeListener(listener);
     }
     _followed.clear();
+    for (final MapEntry(key: runtime, value: listener)
+        in _watchedOrchestrators.entries) {
+      runtime.removeListener(listener);
+    }
+    _watchedOrchestrators.clear();
     _timer?.cancel();
     _runningTimer?.cancel();
     super.dispose();
@@ -555,6 +575,9 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
       return bot == null || bot.can(BotAbility.agents);
     }
     if (bot == null) return ability == null;
+    // Bots observe orchestrator boards read-only via bot_orchestrator_board
+    // and never run coordinator/worker board mutation tools.
+    if (OrchestratorTools.names.contains(tool)) return false;
     if (ability != null) return ability.allows(bot);
     // The app's other tools: pictures made; the browser's, if it may use
     // it; the rest, as an agent's, unless it only chats.
@@ -693,6 +716,115 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
     }
   }
 
+  /// A single-pass summary of [bot]'s chat state, avoiding repeated scans of
+  /// its session transcript when serializing [LinkState].
+  ({
+    AgentThread? thread,
+    String? model,
+    bool typing,
+    int unread,
+    String? lastLine,
+    DateTime? chattedAt,
+  })
+  summary(Bot bot) {
+    final thread = threadOf(bot);
+    if (thread == null || !thread.isOpen) {
+      return (
+        thread: thread,
+        model: bot.model,
+        typing: thread?.status == ThreadStatus.running,
+        unread: 0,
+        lastLine: null,
+        chattedAt: null,
+      );
+    }
+    final session = thread.session;
+    final model = session.models?.selected.label ?? bot.model;
+    final count = session.itemCount;
+    final loadingHistory = session.loadingHistory;
+    final (at, before) = loadingHistory
+        ? (0, 0)
+        : (_seen[bot.id] ??= (count, session.prependedCount));
+    final seen = loadingHistory
+        ? count
+        : (at + session.prependedCount - before).clamp(0, count);
+
+    String? place;
+    String? lastPlace;
+    DateTime? lastSentAt;
+    var unread = 0;
+    String? lastLine;
+    DateTime? chattedAt;
+
+    for (var i = 0; i < count; i++) {
+      final item = session.itemAt(i);
+      final String? itemPlace;
+      if (item is UserMessageItem) {
+        place = ChatCodec.botGroupOf(item);
+        itemPlace = place;
+        if (item.sentAt != null) lastSentAt = item.sentAt;
+      } else if (ChatCodec.botSentToUser(item) != null) {
+        itemPlace = null;
+      } else {
+        itemPlace = place;
+      }
+      lastPlace = itemPlace;
+      if (itemPlace != null) continue;
+
+      if (!loadingHistory && i >= seen) {
+        unread += _shown(item);
+      }
+
+      var said = false;
+      switch (item) {
+        case AssistantTextItem(:final text):
+          final says = ChatCodec.botSays(text);
+          if (says.isNotEmpty) {
+            said = true;
+            if (_firstLine(says.last) case final line?) {
+              lastLine = line;
+            }
+          }
+        case final ToolCallItem tool when ChatCodec.botSentToUser(tool) != null:
+          said = true;
+          lastLine =
+              _firstLine(ChatCodec.botSentToUser(tool)!) ??
+              (chinese ? '[图片]' : '[Picture]');
+        case final ToolCallItem tool
+            when tool.status != ToolStatus.failed &&
+                (tool.images.isNotEmpty || ChatCodec.botImageUrl(tool) != null):
+          said = true;
+          lastLine = chinese ? '[图片]' : '[Picture]';
+        case final UserMessageItem user:
+          said = !user.queued && ChatCodec.botEvent(user) == null;
+        default:
+      }
+      if (said) {
+        chattedAt = lastSentAt ?? thread.updatedAt;
+      }
+    }
+
+    return (
+      thread: thread,
+      model: model,
+      typing:
+          thread.status == ThreadStatus.running &&
+          (count == 0 || lastPlace == null),
+      unread: unread,
+      lastLine: lastLine,
+      chattedAt: chattedAt,
+    );
+  }
+
+  static String? _firstLine(String text) {
+    final line = text
+        .split('\n')
+        .map((l) => l.trim())
+        .firstWhere((l) => l.isNotEmpty, orElse: () => '');
+    if (line.isEmpty) return null;
+    return line.length > 120 ? '${line.substring(0, 120)}…' : line;
+  }
+
   /// How many messages [bot] sent since the user last read it: each of
   /// its messages, stickers, cards and pictures, as a chat app counts; in
   /// its chat with them, not its groups'.
@@ -769,24 +901,15 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
     if (thread == null || !thread.isOpen) return null;
     final session = thread.session;
     final places = _places(session);
-    String? firstLine(String text) {
-      final line = text
-          .split('\n')
-          .map((l) => l.trim())
-          .firstWhere((l) => l.isNotEmpty, orElse: () => '');
-      if (line.isEmpty) return null;
-      return line.length > 120 ? '${line.substring(0, 120)}…' : line;
-    }
-
     for (var i = session.itemCount - 1; i >= 0; i--) {
       if (places[i] != null) continue;
       switch (session.itemAt(i)) {
         case AssistantTextItem(:final text):
           if (ChatCodec.botSays(text).lastOrNull case final said?) {
-            if (firstLine(said) case final line?) return line;
+            if (_firstLine(said) case final line?) return line;
           }
         case final ToolCallItem item when ChatCodec.botSentToUser(item) != null:
-          if (firstLine(ChatCodec.botSentToUser(item)!) case final line?) {
+          if (_firstLine(ChatCodec.botSentToUser(item)!) case final line?) {
             return line;
           }
           return chinese ? '[图片]' : '[Picture]';
@@ -1424,12 +1547,25 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
   void _watch() {
     _follow();
     final gone = {..._statuses.keys};
+    final liveOrchestrators = <OrchestratorRuntime>{};
     final events = <BotEvent>[];
     for (final thread in workspace.threads) {
-      if (thread.archived || isBotThread(thread)) continue;
+      if (thread.archived ||
+          isBotThread(thread) ||
+          workspace.isOrchestratorWorkerThread(thread)) {
+        continue;
+      }
       if (!workspace.listsInSidebar(thread)) continue;
       gone.remove(thread);
-      final now = thread.status;
+      if (BotTools.orchestratorRuntimeOf(thread) case final runtime?) {
+        liveOrchestrators.add(runtime);
+        _watchOrchestrator(runtime);
+      }
+      final waitingWorkers = BotTools.waitingOrchestratorWorkers(thread);
+      final now =
+          thread.status == ThreadStatus.needsInput || waitingWorkers.isNotEmpty
+          ? ThreadStatus.needsInput
+          : thread.shownStatus;
       final was = _statuses[thread];
       _statuses[thread] = now;
       if (now == ThreadStatus.running) {
@@ -1438,32 +1574,159 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
         _runningSince.remove(thread);
         _toldRunning.remove(thread);
       }
-      if (was == null || was == now) continue;
-      final kind = switch ((was, now)) {
-        (_, ThreadStatus.needsInput) => BotEventKind.waiting,
-        (ThreadStatus.running, ThreadStatus.idle || ThreadStatus.unread)
-            when _failed(thread) =>
-          BotEventKind.failed,
-        (ThreadStatus.running, ThreadStatus.idle || ThreadStatus.unread) =>
-          BotEventKind.done,
-        _ => null,
-      };
-      if (kind == null) continue;
-      events.add(
-        _event(
-          thread,
-          kind,
-          detail: kind == BotEventKind.failed ? _error(thread) : null,
-        ),
-      );
+      final block = BotTools.coordinatorBlockOf(thread);
+      final blockKey = block == null
+          ? null
+          : (block.kind, block.reason, block.detectedAt);
+      final stall = BotTools.orchestratorRuntimeOf(thread)?.stallAlert;
+      if (was == null) {
+        if (blockKey != null) _toldCoordinatorBlock[thread] = blockKey;
+        if (stall != null) _toldStallSeq[thread] = stall.seq;
+        continue;
+      }
+      var emittedFailed = false;
+      if (was != now) {
+        final kind = switch ((was, now)) {
+          (_, ThreadStatus.needsInput) => BotEventKind.waiting,
+          (ThreadStatus.running, ThreadStatus.idle || ThreadStatus.unread)
+              when _failed(thread) =>
+            BotEventKind.failed,
+          (ThreadStatus.running, ThreadStatus.idle || ThreadStatus.unread) =>
+            BotEventKind.done,
+          _ => null,
+        };
+        if (kind != null) {
+          if (kind == BotEventKind.failed) {
+            emittedFailed = true;
+            if (blockKey != null) _toldCoordinatorBlock[thread] = blockKey;
+          }
+          events.add(
+            _event(
+              thread,
+              kind,
+              detail: switch (kind) {
+                BotEventKind.waiting => _waitingDetail(thread, waitingWorkers),
+                BotEventKind.failed => _failureDetail(thread, block),
+                BotEventKind.done => BotTools.orchestratorEventSummary(
+                  thread,
+                  includeLatest: true,
+                ),
+                BotEventKind.running => null,
+              },
+            ),
+          );
+        }
+      }
+      if (blockKey == null) {
+        _toldCoordinatorBlock.remove(thread);
+      } else if (_toldCoordinatorBlock[thread] != blockKey) {
+        _toldCoordinatorBlock[thread] = blockKey;
+        if (!emittedFailed) {
+          emittedFailed = true;
+          events.add(
+            _event(
+              thread,
+              BotEventKind.failed,
+              detail: _coordinatorBlockDetail(thread, block!),
+            ),
+          );
+        }
+      }
+      if (stall == null) {
+        _toldStallSeq.remove(thread);
+      } else if (_toldStallSeq[thread] != stall.seq) {
+        _toldStallSeq[thread] = stall.seq;
+        if (!emittedFailed) {
+          events.add(
+            _event(
+              thread,
+              BotEventKind.failed,
+              detail: _stallAlertDetail(thread, stall),
+            ),
+          );
+        }
+      }
     }
     for (final thread in gone) {
       _statuses.remove(thread);
       _runningSince.remove(thread);
       _toldRunning.remove(thread);
+      _toldStallSeq.remove(thread);
+      _toldCoordinatorBlock.remove(thread);
+    }
+    final staleOrchestrators = [
+      for (final runtime in _watchedOrchestrators.keys)
+        if (!liveOrchestrators.contains(runtime)) runtime,
+    ];
+    for (final runtime in staleOrchestrators) {
+      final listener = _watchedOrchestrators.remove(runtime);
+      if (listener != null) runtime.removeListener(listener);
     }
     _tell(events);
     _checkRunning();
+  }
+
+  void _watchOrchestrator(OrchestratorRuntime runtime) {
+    if (_watchedOrchestrators.containsKey(runtime)) return;
+    var lastRev = runtime.structureRevision;
+    void listener() {
+      if (_disposed) return;
+      final rev = runtime.structureRevision;
+      if (rev == lastRev) return;
+      lastRev = rev;
+      _watch();
+    }
+
+    _watchedOrchestrators[runtime] = listener;
+    runtime.addListener(listener);
+  }
+
+  static String? _waitingDetail(
+    AgentThread thread,
+    List<String> waitingWorkers,
+  ) {
+    final orch = BotTools.orchestratorEventSummary(thread);
+    if (waitingWorkers.isEmpty) return orch;
+    final who = waitingWorkers.length == 1
+        ? 'worker ${waitingWorkers.single}'
+        : 'workers ${waitingWorkers.join(', ')}';
+    return orch == null
+        ? '$who waiting on user'
+        : '$who waiting on user; $orch';
+  }
+
+  static String? _failureDetail(
+    AgentThread thread,
+    OrchestratorCoordinatorBlock? block,
+  ) {
+    if (block != null) return _coordinatorBlockDetail(thread, block);
+    final err = _error(thread);
+    final orch = BotTools.orchestratorEventSummary(thread);
+    if (orch == null) return err;
+    return err == null ? orch : '$err; $orch';
+  }
+
+  static String _coordinatorBlockDetail(
+    AgentThread thread,
+    OrchestratorCoordinatorBlock block,
+  ) {
+    final reason = block.reason.split('\n').first.trim();
+    final base = 'orchestrator ${block.kind.name} blocked: $reason';
+    final orch = BotTools.orchestratorEventSummary(thread);
+    return orch == null ? base : '$base ($orch)';
+  }
+
+  static String _stallAlertDetail(
+    AgentThread thread,
+    OrchestratorStallAlert alert,
+  ) {
+    final target = alert.targetName == null || alert.targetName!.trim().isEmpty
+        ? ''
+        : ' (target: ${alert.targetName})';
+    final reason = alert.reason.split('\n').first.trim();
+    final base = 'orchestrator stalled (#${alert.seq}): $reason$target';
+    final orch = BotTools.orchestratorEventSummary(thread);
+    return orch == null ? base : '$base; $orch';
   }
 
   BotEvent _event(AgentThread thread, BotEventKind kind, {String? detail}) =>
@@ -1532,7 +1795,10 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
           // Not while its session tells of the turn's end.
           scheduleMicrotask(() => _restart(byId(bot.id) ?? bot));
         }
-        final last = session.itemCount - 1;
+        var last = session.itemCount - 1;
+        while (last >= 0 && session.itemAt(last) is LiveStatusItem) {
+          last--;
+        }
         final now = (
           session.itemCount,
           session.isStreaming,
@@ -1703,12 +1969,14 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
       final due = since.add(longRun);
       if (!due.isAfter(now)) {
         _toldRunning.add(thread);
+        final base =
+            'running for ${(now.difference(since).inSeconds / 60).round()} min';
+        final orch = BotTools.orchestratorEventSummary(thread);
         events.add(
           _event(
             thread,
             BotEventKind.running,
-            detail:
-                'running for ${(now.difference(since).inSeconds / 60).round()} min',
+            detail: orch == null ? base : '$base; $orch',
           ),
         );
       } else if (next == null || due.isBefore(next)) {
@@ -1723,7 +1991,8 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
 
   bool isBotThread(AgentThread thread) => botAt(thread.project.path) != null;
 
-  static bool _failed(AgentThread thread) => _error(thread) != null;
+  static bool _failed(AgentThread thread) =>
+      _error(thread) != null || BotTools.coordinatorBlockOf(thread) != null;
 
   static String? _error(AgentThread thread) {
     if (!thread.isOpen) return null;

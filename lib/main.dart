@@ -48,6 +48,7 @@ import 'diagnostics/diagnostics_upload.dart';
 import 'extensions/theme_extensions.dart';
 import 'ide/editor_minimap_setting.dart';
 import 'ide/editor_word_wrap.dart';
+import 'ide/editor_preview.dart';
 import 'ide/explorer_compact_folders.dart';
 import 'ide/file_encoding.dart';
 import 'ide/git/commit_message.dart' show CommitMessagePromptSetting;
@@ -57,6 +58,7 @@ import 'ide/language_mode.dart';
 import 'ide/lsp/language_features.dart';
 import 'ide/lsp/lsp_process.dart';
 import 'ide/lsp/packs/language_packs.dart';
+import 'mcp/host_mcp_hub.dart';
 import 'ide/terminal/pty.dart';
 import 'ide/terminal/terminal_clipboard.dart' show TerminalCopyOnSelection;
 import 'ide/terminal/terminal_colors.dart';
@@ -67,7 +69,6 @@ import 'icons/icon_storage.dart';
 import 'icons/site_icons.dart';
 import 'kernel/claude_code/claude_code_kernel.dart';
 import 'kernel/claude_code/claude_core_setting.dart';
-import 'kernel/claude_code/claude_onboarding.dart';
 import 'kernel/claude_code/claude_path_setting.dart';
 import 'kernel/claude_code/claude_settings_guard.dart';
 import 'kernel/claude_code/forked_runs.dart';
@@ -81,9 +82,11 @@ import 'kernel/plugins/kernel_plugin_manager.dart';
 import 'kernel/prompt_suggestions.dart';
 import 'workspace/session_tools.dart';
 import 'chat/auto_keep_changes_setting.dart';
+import 'chat/side_panel/session_panel_isolation_setting.dart';
 import 'chat/composer/composer_polish.dart' show ComposerPolishSetting;
 import 'kernel/queued_messages.dart';
 import 'keybindings/keybindings_sync.dart';
+import 'link/desktop_v3_bootstrap.dart';
 import 'link/link_host.dart';
 import 'link/link_quota.dart';
 import 'keybindings/keymap.dart';
@@ -117,6 +120,7 @@ import 'remote/remote_location.dart';
 import 'remote/remote_plugin_host.dart' show RemotePluginHost;
 import 'remote/remote_skills.dart';
 import 'remote/ssh_host.dart';
+import 'scheduler/builtin_scheduler.dart';
 import 'search/claude_conversation_search.dart';
 import 'search/conversation_search.dart';
 import 'channel/account/account_send.dart';
@@ -137,6 +141,7 @@ import 'forge/forge_io_stub.dart'
     show IoForgeHttp;
 import 'stash/stash_controller.dart';
 import 'stash/stash_forge.dart';
+import 'voice/voice_runtime.dart';
 import 'stash/stash_disk.dart';
 import 'stash/stash_panel_view.dart';
 import 'stash/stash_settings.dart';
@@ -243,11 +248,19 @@ Future<void> main(List<String> arguments) async {
   // Emoji as pictures: fetched into the cache the first run, in the
   // background, through the proxy.
   EmojiSheet.start(EmojiSheetStore.cache());
-  await prepareClaudeOnboarding();
   final locale = AppLocale(storage: files?.argv);
   // The agents to go on once the usage limit resets, kept beside
   // state.json: one due while the app was closed goes on as it opens.
+  BuiltinScheduler? scheduler;
   if (!kIsWeb) {
+    try {
+      scheduler = await BuiltinScheduler.start(
+        dataDir: DataDirectory.current.path,
+        bun: BunRuntime.instance,
+      );
+    } on Object catch (error, stack) {
+      debugPrint('Built-in scheduler failed to start: $error\n$stack');
+    }
     final pluginManager = KernelPluginManager.current =
         createKernelPluginManager(
           settings: files?.settings,
@@ -363,12 +376,21 @@ Future<void> main(List<String> arguments) async {
       bots.phonesChanged();
     });
   }
+  if (link != null) {
+    attachDesktopV3Runtime(
+      workspace: workspace,
+      linkHost: link,
+      customizations: customizations,
+      bots: bots,
+    );
+  }
   unawaited(link?.load());
   // The first frame is in the kept theme, restored from storage as VS Code
   // does before the workbench shows; its file is read after. The setting
   // is settings.json's `workbench.colorTheme`, the theme's colors the
   // workspace's state.
   await workspace.restored;
+  scheduler?.attachWorkspace(workspace);
   // The app's windows: the chat's, and the IDE's own, one per folder,
   // where the system can open them (see lib/window/).
   final windows = AppWindows(
@@ -671,6 +693,25 @@ void followSettingsFiles(SettingsFiles files) {
           debugPrint('${AutoKeepChangesSetting.settingKey} not kept: $error');
         }),
   );
+  // Single-pane side panel and bottom terminal visibility: isolated per
+  // conversation when on; shared across conversations by default.
+  SessionPanelIsolationSetting.current = () =>
+      SessionPanelIsolationSetting.enabled(
+        files.settings[SessionPanelIsolationSetting.settingKey],
+      );
+  SessionPanelIsolationSetting.changes = files.settings;
+  SessionPanelIsolationSetting.write = (on) => unawaited(
+    files.settings
+        .update(
+          SessionPanelIsolationSetting.settingKey,
+          on ? SessionPanelIsolationSetting.on : null,
+        )
+        .catchError((Object error) {
+          debugPrint(
+            '${SessionPanelIsolationSetting.settingKey} not kept: $error',
+          );
+        }),
+  );
   // Settings → Customize's switches: the skills, MCP servers and tools
   // turned off, given each agent at start and as they change.
   ExtensionSwitches.current = () =>
@@ -854,6 +895,8 @@ void followSettingsFiles(SettingsFiles files) {
   EditorMinimap.follow(files.settings);
   // Whether the explorer compresses single-child folders into one row.
   ExplorerCompactFolders.follow(files.settings);
+  // Whether a file opened from the explorer is a preview tab.
+  EditorPreview.follow(files.settings);
   // Default file character encoding (`files.encoding`) and auto-guessing.
   FileEncodingSettings.follow(files.settings);
   // Whether selecting text in a terminal copies it to the clipboard.
@@ -1109,18 +1152,26 @@ class _BaoCodeAppState extends State<BaoCodeApp>
       // What is queued behind the turns stopped, back in the composers.
       await _workspace.keepQueued();
       await Future.wait([
+        BuiltinScheduler.stopCurrent().catchError((Object error) {
+          debugPrint('Built-in scheduler stop failed: $error');
+        }),
         stopClaudeProcesses(),
+        DesktopMcpHub.disposeShared().catchError((Object error) {
+          debugPrint('Host MCP hub stop failed: $error');
+        }),
         RemoteClaudeTransport.stopAll(),
         stopModelProxy(),
         stopLspProcesses(),
         ?widget.themeExtensions?.dispose(),
         stopPtyProcesses(),
+        VoiceRuntime.disposeShared(),
         (KernelPluginManager.current?.disposeAll() ??
                 disposeAllPluginProcesses())
             .catchError((Object error) {
               debugPrint('Kernel plugins dispose failed: $error');
             }),
         ?_settings.link?.stopAdvertising(),
+        ?_settings.link?.meshSettings?.shutdown(),
       ]);
       await _workspace.finishPendingDeletes();
       // The remote hosts' servers end, and all they run with them.

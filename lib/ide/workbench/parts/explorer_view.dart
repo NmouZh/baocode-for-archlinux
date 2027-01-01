@@ -14,6 +14,7 @@ import '../../../theme/codicons.dart';
 import '../../../theme/workbench_theme.dart';
 import '../../../workspace/islands.dart';
 import '../../../workspace/window_controls.dart';
+import '../../editor_preview.dart';
 import '../../file_service.dart';
 import '../../git/ide_timeline_view.dart';
 import '../../host_paths.dart';
@@ -29,6 +30,7 @@ import '../../services/language.dart';
 import '../../services/scm_service.dart';
 import '../../services/search_view.dart';
 import '../../services/terminal_view.dart';
+import '../../services/todo_tree.dart';
 import '../contributions.dart';
 import '../environment.dart';
 import '../options.dart';
@@ -71,6 +73,7 @@ class ExplorerViewPart extends StatelessWidget {
     final scm = services.get<ScmService>();
     final chat = services.get<ChatService>();
     final terminalView = services.get<TerminalViewService>();
+    final todoTree = services.find<TodoTreeService>();
     final caret = services.get<EditorService>().caret;
     final local = workspace.files is! IdeHostFiles;
     final activePath =
@@ -187,8 +190,11 @@ class ExplorerViewPart extends StatelessWidget {
                                 services.get<EditorService>().open(
                                   path,
                                   focusEditor: focusEditor,
+                                  preview: EditorPreview.on.value,
                                 ),
                               ),
+                              onPin: (path) =>
+                                  services.get<EditorService>().pinPath(path),
                               onMoved: workspace.moved,
                               onDeleted: workspace.deleted,
                               unsavedIn: (path) => workspace
@@ -208,6 +214,8 @@ class ExplorerViewPart extends StatelessWidget {
                               onFindInFolder: services
                                   .get<SearchViewService>()
                                   .findInFolder,
+                              isTodoExcluded: todoTree?.isPathExcluded,
+                              onToggleTodoExclude: todoTree?.togglePathExcluded,
                               onOpenInTerminal: terminalView.terminals == null
                                   ? null
                                   : terminalView.openIn,

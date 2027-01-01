@@ -1,13 +1,15 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:io' show Directory, File, Platform;
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:bao_link/bao_link.dart';
+import 'package:bao_link/sync.dart' show CatalogScreenCapability;
 import 'package:crypto/crypto.dart';
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show VoidCallback, visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../bots/bot.dart';
@@ -29,6 +31,16 @@ import '../ide/file_service.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
 import '../kernel/claude_code/claude_haiku.dart' show ClaudeHaikuCancelled;
 import '../kernel/kernel_types.dart';
+import '../orchestrator/orchestrator_board.dart'
+    show
+        OrchestratorMemberView,
+        orchestratorCoordinatorName,
+        orchestratorModeId,
+        resolveOrchestratorMemberCwd;
+import '../orchestrator/orchestrator_runtime.dart'
+    show OrchestratorRuntime, OrchestratorRuntimeRegistry;
+import '../platform/data_dir.dart';
+import '../platform/event_log.dart';
 import '../platform/native_path.dart';
 import '../remote/project_host.dart';
 import '../remote/ssh_host.dart';
@@ -94,8 +106,10 @@ class WorkspaceBridge {
     this.bots,
     this.quota,
     this.screenHost,
+    this.hasPushToken,
     this.throttle = const Duration(milliseconds: 150),
     this.outputEvery = const Duration(milliseconds: 500),
+    this.historyWaitTimeout = const Duration(seconds: 15),
     this.acks = false,
     this.maxInFlight = 2,
   });
@@ -140,12 +154,21 @@ class WorkspaceBridge {
   /// Remote screen host service; none told without.
   final ScreenHostService? screenHost;
 
+  /// Whether this phone has an active APNs push token registered. When false
+  /// and the phone is away, urgent interactive prompts still bypass [setAway]
+  /// suppression so they are not silently dropped.
+  final bool Function()? hasPushToken;
+
   /// How often a phone hears of changes at most: a turn's text streams in
   /// many more times than that.
   final Duration throttle;
 
   /// How often a watched task's output is looked at.
   final Duration outputEvery;
+
+  /// Maximum time [LinkMethods.open] waits for a cold session's initial
+  /// history replay ([ChatSession.loadingHistory]) before responding.
+  final Duration historyWaitTimeout;
 
   /// Whether the phone acknowledges [LinkEvents.session] updates
   /// ([LinkEvents.ack]), letting the desktop cap in-flight updates.
@@ -157,6 +180,438 @@ class WorkspaceBridge {
 
   /// How many agents the phone gets listed, the most recent first.
   static const maxSessions = 300;
+
+  /// Canonical wire mode id representing Orchestrator Mode across PhoneLink
+  /// v2 and Protocol v3 (normalized from desktop's internal
+  /// [orchestratorModeId]).
+  static const String orchestratorWireMode = 'orchestrator';
+
+  /// Unified push event name carrying an authoritative
+  /// [encodeOrchestratorBoard] snapshot on v2 (`LinkPeer.emit`) and v3
+  /// (`legacy.event`).
+  static const String orchestratorEvent = 'orchestrator';
+
+  /// RPC methods for reading and controlling Orchestrator boards (aligned with
+  /// desktop PR #1985: stop member, retry blocked coordinator, refresh
+  /// snapshot — no pause/resume UI endpoints).
+  static const String orchestratorSnapshotMethod = 'orchestrator.snapshot';
+  static const String orchestratorStopMemberMethod = 'orchestrator.stopMember';
+  static const String orchestratorRetryCoordinatorMethod =
+      'orchestrator.retryCoordinator';
+
+  /// Maximum board feed messages included in a single snapshot payload.
+  static const int maxOrchestratorBoardMessages = 200;
+
+  static const LinkOption _orchestratorModeOption = LinkOption(
+    id: orchestratorWireMode,
+    label: 'Swarm',
+    description: 'Coordinate multiple agents in parallel',
+  );
+
+  /// Normalizes [session.activeModeId] onto the wire (mapping desktop's
+  /// internal [orchestratorModeId] to [orchestratorWireMode]).
+  static String? wireModeOf(ChatSession session) {
+    final active = session.activeModeId;
+    if (active == orchestratorModeId) return orchestratorWireMode;
+    return active;
+  }
+
+  /// Whether [thread] is permitted to enter Orchestrator Mode from mobile
+  /// (respecting desktop's `disallowOrchestrator` / `isAppFolder` /
+  /// `isOrchestratorWorkerThread` / `isDelegatedSubConversation` / bot
+  /// boundaries).
+  static bool allowsOrchestratorFor(
+    Workspace workspace,
+    AgentThread thread, {
+    Bots? bots,
+  }) {
+    if (bots?.botAt(thread.project.path) != null) return false;
+    if (workspace.isAppFolder(thread.project.path)) return false;
+    if (workspace.isOrchestratorWorkerThread(thread)) return false;
+    if (workspace.isDelegatedSubConversation(thread)) return false;
+    final sid = thread.id ?? thread.record?.id;
+    if (sid != null && workspace.isOrchestratorWorkerSessionId(sid)) {
+      return false;
+    }
+    return true;
+  }
+
+  /// Encodes an authoritative Orchestrator board snapshot for mobile clients.
+  static Map<String, Object?> encodeOrchestratorBoard(
+    Workspace workspace, {
+    required String sessionId,
+    required OrchestratorRuntime runtime,
+  }) {
+    final snap = runtime.snapshot;
+    final allMessages = snap.messages;
+    final messagesStart = allMessages.length > maxOrchestratorBoardMessages
+        ? allMessages.length - maxOrchestratorBoardMessages
+        : 0;
+    final tailMessages = messagesStart == 0
+        ? allMessages
+        : allMessages.sublist(messagesStart);
+    return {
+      'boardKey': runtime.boardKey,
+      'sessionId': sessionId,
+      'title': snap.title,
+      'isEnabled': runtime.isEnabled,
+      'hasActivity': runtime.hasActivity,
+      'closed': snap.closed,
+      'head': snap.head,
+      'runningCount': snap.runningCount,
+      'stoppableRunningCount': snap.stoppableRunningCount,
+      'waitingCount': snap.waitingCount,
+      'activeMemberCount': snap.activeMemberCount,
+      'members': [
+        for (final m in snap.members) _encodeOrchestratorMember(workspace, m),
+      ],
+      'messages': [
+        for (final msg in tailMessages)
+          {
+            'seq': msg.seq,
+            'from': msg.from,
+            'mentions': msg.mentions,
+            'text': msg.text,
+            'ts': msg.ts.millisecondsSinceEpoch,
+            'isAll': msg.isAll,
+            'isDone': msg.isDone,
+            'isBrief': msg.isBrief,
+            'isClose': msg.isClose,
+            'broadcastTargets': ?msg.broadcastTargets,
+          },
+      ],
+      'totalMessages': allMessages.length,
+      'edges': [
+        for (final e in snap.edges)
+          {
+            'from': e.from,
+            'to': e.to,
+            'directCount': e.directCount,
+            'viaAllCount': e.viaAllCount,
+          },
+      ],
+      if (snap.coordinatorBlock case final block?)
+        'coordinatorBlock': {
+          'kind': block.kind.name,
+          'reason': block.reason,
+          'resetsAt': ?block.resetsAt?.millisecondsSinceEpoch,
+          'modelId': ?block.modelId,
+          'detectedAt': block.detectedAt.millisecondsSinceEpoch,
+        },
+      if (snap.stallAlert case final alert?)
+        'stallAlert': {
+          'seq': alert.seq,
+          'reason': alert.reason,
+          'targetName': ?alert.targetName,
+          'createdAt': alert.createdAt.millisecondsSinceEpoch,
+        },
+    };
+  }
+
+  static Map<String, Object?> _encodeOrchestratorMember(
+    Workspace workspace,
+    OrchestratorMemberView m,
+  ) {
+    final rawSid = m.sessionId?.trim();
+    final hasSid = rawSid != null && rawSid.isNotEmpty;
+    final phoneSid = hasSid ? phoneSessionOf(workspace, rawSid) : null;
+    return {
+      'name': m.name,
+      'sessionId': ?phoneSid,
+      if (hasSid && phoneSid != rawSid) 'rawSessionId': rawSid,
+      'agent': m.agent,
+      'agentLabel': m.agentLabel,
+      'model': m.model,
+      'effort': m.effort,
+      'status': m.status.name,
+      'currentActivity': m.currentActivity,
+      'stepsCount': m.stepsCount,
+      'postsCount': m.postsCount,
+      'lastPostSeq': m.lastPostSeq,
+      'lastPostAt': ?m.lastPostAt?.millisecondsSinceEpoch,
+      'unreadCount': m.unreadCount,
+      'waitingOnUser': m.waitingOnUser,
+      'failure': ?m.failure,
+      'failureIsQuota': m.failureIsQuota,
+      'taskDone': m.taskDone,
+      'merged': m.merged,
+      'adopted': m.adopted,
+      if (m.brief.isNotEmpty) 'brief': m.brief,
+      if (m.filesOwned.isNotEmpty) 'filesOwned': m.filesOwned,
+      'worktreeBranch': ?m.worktreeBranch,
+    };
+  }
+
+  /// Resolves an active or recorded [OrchestratorRuntime] and its coordinator
+  /// phone-visible session id from either a session id (`idOf`, `thread.id`,
+  /// `record.id`) or a `boardKey`.
+  static ({AgentThread? thread, String sessionId, OrchestratorRuntime runtime})?
+  resolveOrchestratorBoard(
+    Workspace workspace, {
+    String? sessionId,
+    String? boardKey,
+  }) {
+    final sid = sessionId?.trim() ?? '';
+    final bKey = boardKey?.trim() ?? '';
+    if (sid.isEmpty && bKey.isEmpty) return null;
+
+    for (final thread in workspace.threads) {
+      if (!thread.isOpen) continue;
+      final runtime = thread.session.orchestratorOrNull;
+      if (runtime == null) continue;
+      final phoneId = idOf(thread);
+      final matchesSession =
+          sid.isNotEmpty &&
+          (phoneId == sid ||
+              thread.id == sid ||
+              thread.record?.id == sid ||
+              runtime.boardKey == sid ||
+              runtime.sessionId == sid);
+      final matchesBoard =
+          bKey.isNotEmpty &&
+          (runtime.boardKey == bKey ||
+              runtime.sessionId == bKey ||
+              phoneId == bKey ||
+              thread.id == bKey);
+      if (matchesSession || matchesBoard) {
+        return (thread: thread, sessionId: phoneId, runtime: runtime);
+      }
+    }
+
+    for (final runtime in OrchestratorRuntimeRegistry.allRuntimes) {
+      final matchesSession =
+          sid.isNotEmpty &&
+          (runtime.boardKey == sid || runtime.sessionId == sid);
+      final matchesBoard =
+          bKey.isNotEmpty &&
+          (runtime.boardKey == bKey || runtime.sessionId == bKey);
+      if (matchesSession || matchesBoard) {
+        final resolvedSid =
+            runtime.sessionId != null && runtime.sessionId!.isNotEmpty
+            ? phoneSessionOf(workspace, runtime.sessionId!)
+            : runtime.boardKey;
+        return (thread: null, sessionId: resolvedSid, runtime: runtime);
+      }
+    }
+    return null;
+  }
+
+  /// Stops a single running member (by name or sessionId) or all non-adopted
+  /// running members when [member] is null, empty, or `'all'`.
+  static Future<void> stopOrchestratorMember(
+    Workspace workspace,
+    OrchestratorRuntime runtime, {
+    String? member,
+  }) async {
+    final target = member?.trim() ?? '';
+    if (target.isEmpty || target.toLowerCase() == 'all') {
+      runtime.stopAllMembers();
+      return;
+    }
+    final snap = runtime.snapshot;
+    final view = snap.memberByNameOrSession(target);
+    if (view == null) {
+      throw LinkRemoteException(
+        LinkErrors.notFound,
+        'No orchestrator member $target',
+      );
+    }
+    await runtime.host.stopMember(view);
+    final rawSid = view.sessionId?.trim();
+    if (rawSid != null && rawSid.isNotEmpty) {
+      for (final thread in workspace.threads) {
+        if (!thread.isOpen || thread.session.isDisposed) continue;
+        if (idOf(thread) == rawSid ||
+            thread.id == rawSid ||
+            thread.record?.id == rawSid) {
+          if (thread.session.isStreaming) {
+            thread.session.stop();
+          }
+          break;
+        }
+      }
+    }
+    runtime.notifyLiveChanged(structural: true);
+  }
+
+  /// Resolves an existing [AgentThread] for [id], or lazily restores a hidden
+  /// orchestrator worker thread via [Workspace.ensureOrchestratorWorkerThread]
+  /// (including cold-restored historical members), returning any recorded
+  /// member `(agent, model, effort, adopted)` metadata for model sync.
+  static ({
+    AgentThread thread,
+    ({String agent, String model, String effort, bool adopted})? member,
+  })?
+  resolveOrEnsureThread(Workspace workspace, String id) {
+    final trimmed = id.trim();
+    if (trimmed.isEmpty) return null;
+
+    AgentThread? existing;
+    for (final thread in workspace.threads) {
+      if (idOf(thread) == trimmed) {
+        existing = thread;
+        break;
+      }
+    }
+    if (existing == null) {
+      for (final thread in workspace.threads) {
+        if (thread.id == trimmed || thread.record?.id == trimmed) {
+          existing = thread;
+          break;
+        }
+      }
+    }
+
+    final foundDesc = _lookupWorkerDescriptor(
+      workspace,
+      trimmed,
+      extraIds: existing == null
+          ? const []
+          : [?existing.id, ?existing.record?.id, idOf(existing)],
+    );
+
+    if (existing != null) {
+      return (
+        thread: existing,
+        member: foundDesc == null
+            ? null
+            : (
+                agent: foundDesc.agentId ?? '',
+                model: foundDesc.model ?? '',
+                effort: foundDesc.effort ?? '',
+                adopted: foundDesc.adopted,
+              ),
+      );
+    }
+
+    if (foundDesc == null) return null;
+    final projectPath = foundDesc.projectPath ?? foundDesc.cwd;
+    final project = (projectPath != null && projectPath.isNotEmpty)
+        ? workspace.projectAt(projectPath)
+        : (foundDesc.coordinatorProject ??
+              workspace.current?.project ??
+              workspace.projects.firstOrNull);
+    if (project == null) return null;
+    final kernel = (foundDesc.agentId == null || foundDesc.agentId!.isEmpty)
+        ? null
+        : SessionTools.kernelNamed(workspace, foundDesc.agentId!);
+    final restored = workspace.ensureOrchestratorWorkerThread(
+      project,
+      sessionId: foundDesc.sessionId,
+      title: foundDesc.title,
+      kernel: kernel,
+      model: foundDesc.model,
+      effort: foundDesc.effort,
+      cwd: foundDesc.cwd,
+      parentSessionId: foundDesc.parentSessionId,
+      workerName: foundDesc.title,
+      hideFromSidebar: !foundDesc.adopted,
+    );
+    if (restored == null) return null;
+    return (
+      thread: restored,
+      member: (
+        agent: foundDesc.agentId ?? '',
+        model: foundDesc.model ?? '',
+        effort: foundDesc.effort ?? '',
+        adopted: foundDesc.adopted,
+      ),
+    );
+  }
+
+  static ({
+    String sessionId,
+    String title,
+    String? projectPath,
+    String? agentId,
+    String? model,
+    String? effort,
+    String? cwd,
+    String? parentSessionId,
+    bool adopted,
+    Project? coordinatorProject,
+  })?
+  _lookupWorkerDescriptor(
+    Workspace workspace,
+    String id, {
+    List<String> extraIds = const [],
+  }) {
+    final candidates = <String>{
+      id,
+      for (final extra in extraIds)
+        if (extra.trim().isNotEmpty) extra.trim(),
+    };
+    final bridge = SessionTools.orchestratorBridge;
+    if (bridge != null) {
+      for (final candidate in candidates) {
+        final desc = bridge.workerDescriptor(candidate);
+        if (desc != null) {
+          return (
+            sessionId: desc.sessionId,
+            title: desc.title,
+            projectPath: desc.projectPath,
+            agentId: desc.agentId,
+            model: desc.model,
+            effort: desc.effort,
+            cwd: desc.cwd,
+            parentSessionId: desc.parentSessionId,
+            adopted: desc.adopted,
+            coordinatorProject: null,
+          );
+        }
+      }
+    }
+
+    for (final thread in workspace.threads) {
+      if (!thread.isOpen) continue;
+      final runtime = thread.session.orchestratorOrNull;
+      if (runtime == null) continue;
+      final snap = runtime.snapshot;
+      for (final candidate in candidates) {
+        final member = snap.memberByNameOrSession(candidate);
+        if (member != null &&
+            member.sessionId != null &&
+            member.sessionId!.isNotEmpty) {
+          return (
+            sessionId: member.sessionId!,
+            title: member.name,
+            projectPath: member.projectPath,
+            agentId: member.agent,
+            model: member.model.isEmpty ? null : member.model,
+            effort: member.effort.isEmpty ? null : member.effort,
+            cwd: resolveOrchestratorMemberCwd(member, fallbackCwd: runtime.cwd),
+            parentSessionId: runtime.sessionId ?? thread.id ?? idOf(thread),
+            adopted: member.adopted,
+            coordinatorProject: thread.project,
+          );
+        }
+      }
+    }
+
+    for (final runtime in OrchestratorRuntimeRegistry.allRuntimes) {
+      final snap = runtime.snapshot;
+      for (final candidate in candidates) {
+        final member = snap.memberByNameOrSession(candidate);
+        if (member != null &&
+            member.sessionId != null &&
+            member.sessionId!.isNotEmpty) {
+          return (
+            sessionId: member.sessionId!,
+            title: member.name,
+            projectPath: member.projectPath,
+            agentId: member.agent,
+            model: member.model.isEmpty ? null : member.model,
+            effort: member.effort.isEmpty ? null : member.effort,
+            cwd: resolveOrchestratorMemberCwd(member, fallbackCwd: runtime.cwd),
+            parentSessionId: runtime.sessionId ?? runtime.boardKey,
+            adopted: member.adopted,
+            coordinatorProject: null,
+          );
+        }
+      }
+    }
+    return null;
+  }
 
   @visibleForTesting
   static int get base64EncodeCount => _base64Cache.encodeCount;
@@ -180,12 +635,57 @@ class WorkspaceBridge {
 
   /// In-flight prompt polish requests from the phone, keyed by request id.
   final Map<String, Completer<void>> _polishing = {};
+  final Expando<(String, String, String)> _appliedWorkerModels = Expando();
+  final Map<ChatSession, VoidCallback> _pendingWorkerModelSyncs =
+      Map.identity();
   StreamSubscription<LinkEvent>? _events;
   Timer? _stateTimer;
   Map<String, Object?>? _stateSent;
   bool _stateSending = false;
   bool _stateDirty = false;
+  bool _groupDirty = false;
+  bool _away = false;
   bool _disposed = false;
+
+  /// Pauses real-time push events ([LinkEvents.state], [LinkEvents.session],
+  /// [LinkEvents.group], [LinkEvents.output]) while the phone is in the
+  /// background, marking changes dirty and catching up once when it returns.
+  void setAway(bool away) {
+    if (_disposed || _away == away) return;
+    _away = away;
+    if (away) {
+      if (_stateTimer != null) {
+        _stateTimer?.cancel();
+        _stateTimer = null;
+        _stateDirty = true;
+      }
+      for (final follow in _follows.values) {
+        follow.setAway(true);
+      }
+      for (final watch in _watches.values) {
+        watch.setAway(true);
+      }
+      return;
+    }
+    if (_groupDirty) {
+      _groupDirty = false;
+      _flushGroups();
+    }
+    for (final follow in _follows.values) {
+      follow.setAway(false);
+    }
+    for (final watch in _watches.values) {
+      watch.setAway(false);
+    }
+    if (_stateDirty) {
+      _stateDirty = false;
+      _stateChanged();
+    }
+  }
+
+  /// Triggers a throttled [LinkEvents.state] check (e.g. after async Git
+  /// branch refresh finishes).
+  void refreshState() => _stateChanged();
 
   /// Starts telling the phone of changes; what it asks goes to [handle].
   void start() {
@@ -226,6 +726,10 @@ class WorkspaceBridge {
       if (!cancel.isCompleted) cancel.complete();
     }
     _polishing.clear();
+    for (final entry in _pendingWorkerModelSyncs.entries.toList()) {
+      if (!entry.key.isDisposed) entry.key.removeListener(entry.value);
+    }
+    _pendingWorkerModelSyncs.clear();
   }
 
   /// A command task's output as it is now; null when there is none.
@@ -257,6 +761,48 @@ class WorkspaceBridge {
   static String idOf(AgentThread thread) =>
       _ids[thread] ??= thread.id ?? 'new-$_run-${_nextId++}';
 
+  /// The initial synthetic `new-*` handle assigned to [thread] before its
+  /// persistent kernel session id arrived, if any.
+  static String? syntheticAliasOf(AgentThread thread) => switch (_ids[thread]) {
+    final id? when id.startsWith('new-') => id,
+    _ => null,
+  };
+
+  /// Read-only alias exposed for Protocol v3 catalog projection.
+  static String? aliasOf(AgentThread thread) => _aliasOf(thread);
+
+  /// Maps a [ThreadStatus] to its [LinkSessionStatus] representation without
+  /// mutating bridge state.
+  static LinkSessionStatus sessionStatusOf(AgentThread thread) =>
+      switch (thread.shownStatus) {
+        ThreadStatus.needsInput => LinkSessionStatus.needsInput,
+        ThreadStatus.running => LinkSessionStatus.running,
+        ThreadStatus.unread || ThreadStatus.idle => LinkSessionStatus.idle,
+      };
+
+  /// Maps a [ScreenHostService] capability snapshot to its v3 catalog summary.
+  static CatalogScreenCapability? catalogScreenCapabilityOf(
+    ScreenHostService? screenHost,
+  ) {
+    final cap = screenHost?.capability();
+    if (cap == null) return null;
+    return CatalogScreenCapability(
+      enabled: cap.enabled,
+      canControl: cap.canControl,
+      permissionScreen: cap.permissionScreen,
+      permissionInput: cap.permissionInput,
+      viewing: cap.viewing,
+    );
+  }
+
+  /// Resolves a tool-level session identifier to the stable handle exposed to
+  /// paired clients ([idOf]).
+  static String phoneSessionOf(Workspace workspace, String id) =>
+      switch (SessionTools.threadOf(workspace, id)) {
+        final thread? => idOf(thread),
+        null => id,
+      };
+
   /// [thread]'s session's own id, when the phones know it by another
   /// ([idOf]: given before it had a session, and kept for the run). That
   /// is what the agents' tools call it ([SessionTools.idOf]), and so what
@@ -275,9 +821,9 @@ class WorkspaceBridge {
         null => id,
       };
 
-  /// The index of [thread]'s user message that [params] names by its
-  /// `index` (counted from the phone's first item, as its updates are).
-  int _messageAt(AgentThread thread, Map<String, Object?> params) {
+  /// Captures the prompt in the phone's window. Recheck its position after
+  /// each await as the desktop may have loaded earlier turns meanwhile.
+  int Function() _editTarget(AgentThread thread, Map<String, Object?> params) {
     final session = thread.session;
     if (!session.canEditMessages) {
       throw const LinkRemoteException(
@@ -285,20 +831,120 @@ class WorkspaceBridge {
         'This agent cannot go back',
       );
     }
-    final index =
-        (_follows[idOf(thread)]?.from ?? 0) + (params['index'] as int? ?? -1);
-    if (index < 0 ||
-        index >= session.itemCount ||
-        session.itemAt(index) is! UserMessageItem) {
-      throw const LinkRemoteException(LinkErrors.notFound, 'No message there');
+    const missing = LinkRemoteException(
+      LinkErrors.notFound,
+      'No message there',
+    );
+    final offset = params['index'];
+    if (offset is! int || offset < 0) throw missing;
+    final index = (_follows[idOf(thread)]?.from ?? 0) + offset;
+    bool isPrompt(int at) =>
+        at >= 0 &&
+        at < session.itemCount &&
+        session.itemAt(at) is UserMessageItem;
+    if (!isPrompt(index)) throw missing;
+    final id = session.itemIdAt(index);
+    return () {
+      if (session.isDisposed ||
+          !identical(thread.session, session) ||
+          !workspace.threads.contains(thread)) {
+        throw missing;
+      }
+      // Only the fixed history prefix uses a position in place of an ID.
+      final at = id == null ? index : session.indexOfItem(id);
+      if (at == null || !isPrompt(at) || session.itemIdAt(at) != id) {
+        throw missing;
+      }
+      return at;
+    };
+  }
+
+  bool _allowsOrchestrator(AgentThread thread) =>
+      allowsOrchestratorFor(workspace, thread, bots: bots);
+
+  void _cancelPendingWorkerModelSync(ChatSession session) {
+    final listener = _pendingWorkerModelSyncs.remove(session);
+    if (listener != null && !session.isDisposed) {
+      session.removeListener(listener);
     }
-    return index;
+  }
+
+  /// Syncs an orchestrator member's recorded `(agent, model, effort)` onto
+  /// [worker]'s [ChatSession] so mobile displays the worker's own model and
+  /// thinking effort (mirroring desktop PR #1987).
+  void _syncOrchestratorWorkerModel(
+    AgentThread worker,
+    ({String agent, String model, String effort, bool adopted})? member,
+  ) {
+    if (member == null || member.adopted) return;
+    final agent = member.agent.trim();
+    final model = member.model.trim();
+    final effort = member.effort.trim();
+    if (agent.isEmpty && model.isEmpty && effort.isEmpty) return;
+    final session = worker.session;
+    if (session.isDisposed || session.isStreaming) return;
+    final spec = (agent, model, effort);
+    if (_appliedWorkerModels[session] == spec) return;
+
+    _cancelPendingWorkerModelSync(session);
+
+    bool applyNow() {
+      if (session.isDisposed || session.isStreaming) return true;
+      if (session.models == null) return false;
+      final bridge = SessionTools.orchestratorBridge;
+      if (bridge != null && agent.isNotEmpty) {
+        bridge.selectModelForAgent(
+          session,
+          agent,
+          model.isEmpty ? null : model,
+          effort: effort.isEmpty ? null : effort,
+        );
+      } else {
+        session.selectModelAndEffort(
+          agentId: agent.isEmpty ? null : agent,
+          modelId: model.isEmpty ? null : model,
+          effortId: effort.isEmpty ? null : effort,
+        );
+      }
+      _appliedWorkerModels[session] = spec;
+      return true;
+    }
+
+    if (applyNow()) return;
+    late final VoidCallback listener;
+    listener = () {
+      if (_disposed || session.isDisposed) {
+        _cancelPendingWorkerModelSync(session);
+        return;
+      }
+      if (applyNow()) {
+        _cancelPendingWorkerModelSync(session);
+      }
+    };
+    _pendingWorkerModelSyncs[session] = listener;
+    session.addListener(listener);
   }
 
   AgentThread _thread(Object? id) {
     if (id is String) {
       for (final thread in workspace.threads) {
         if (idOf(thread) == id) return thread;
+      }
+      for (final thread in workspace.threads) {
+        if (thread.id == id || thread.record?.id == id) return thread;
+      }
+    }
+    throw LinkRemoteException(LinkErrors.notFound, 'No agent $id');
+  }
+
+  ({
+    AgentThread thread,
+    ({String agent, String model, String effort, bool adopted})? member,
+  })
+  _threadOrEnsure(Object? id) {
+    if (id is String) {
+      if (resolveOrEnsureThread(workspace, id) case final resolved?) {
+        return resolved;
       }
     }
     throw LinkRemoteException(LinkErrors.notFound, 'No agent $id');
@@ -372,9 +1018,7 @@ class WorkspaceBridge {
             model: thread.isOpen
                 ? thread.session.selected(KernelChoiceKind.model)
                 : null,
-            mode: thread.isOpen
-                ? thread.session.selected(KernelChoiceKind.mode)
-                : null,
+            mode: thread.isOpen ? wireModeOf(thread.session) : null,
             permission: thread.isOpen
                 ? thread.session.selected(KernelChoiceKind.permission)
                 : null,
@@ -414,23 +1058,31 @@ class WorkspaceBridge {
   /// the state told.
   void _groupsChanged() {
     if (_disposed) return;
-    final groups = bots?.groups;
-    if (groups != null) {
-      for (final MapEntry(key: id, value: sent) in [..._groupsOpen.entries]) {
-        final fresh = [
-          for (final message in groups.messages(id))
-            if (message.seq > sent) message,
-        ];
-        if (fresh.isEmpty) continue;
-        _groupsOpen[id] = fresh.last.seq;
-        groups.seen(id);
-        peer.emit(LinkEvents.group, {
-          'group': id,
-          'messages': [for (final message in fresh) message.toJson()],
-        });
-      }
+    if (_away) {
+      _groupDirty = true;
+      _stateDirty = true;
+      return;
     }
+    _flushGroups();
     _stateChanged();
+  }
+
+  void _flushGroups() {
+    final groups = bots?.groups;
+    if (groups == null) return;
+    for (final MapEntry(key: id, value: sent) in [..._groupsOpen.entries]) {
+      final fresh = [
+        for (final message in groups.messages(id))
+          if (message.seq > sent) message,
+      ];
+      if (fresh.isEmpty) continue;
+      _groupsOpen[id] = fresh.last.seq;
+      groups.seen(id);
+      peer.emit(LinkEvents.group, {
+        'group': id,
+        'messages': [for (final message in fresh) message.toJson()],
+      });
+    }
   }
 
   BotGroups _groups() => _bots().groups;
@@ -460,10 +1112,14 @@ class WorkspaceBridge {
   }
 
   LinkBot _linkBot(Bots bots, Bot bot) {
-    final thread = bots.threadOf(bot);
-    final session = thread == null ? null : idOf(thread);
+    final existing = bots.threadOf(bot);
+    final existingSession = existing == null ? null : idOf(existing);
     // Read as it comes, while the phone follows it.
-    if (session != null && _follows.containsKey(session)) bots.seen(bot);
+    if (existingSession != null && _follows.containsKey(existingSession)) {
+      bots.seen(bot);
+    }
+    final summary = bots.summary(bot);
+    final session = summary.thread == null ? null : idOf(summary.thread!);
     return LinkBot(
       id: bot.id,
       name: bot.name,
@@ -474,16 +1130,16 @@ class WorkspaceBridge {
       style: bot.style,
       abilities: bot.abilities,
       proactive: bot.proactive,
-      model: bots.modelOf(bot),
+      model: summary.model,
       assistant: bot.assistant,
       chatOnly: bot.chatOnly,
       writesFirst: bot.writesFirst,
       session: session,
-      status: bots.typing(bot) ? BotStatus.typing : BotStatus.idle,
-      unread: bots.unread(bot),
-      last: bots.lastLine(bot),
+      status: summary.typing ? BotStatus.typing : BotStatus.idle,
+      unread: summary.unread,
+      last: summary.lastLine,
       // Its chat's, not its groups'.
-      updatedAt: bots.chattedAt(bot),
+      updatedAt: summary.chattedAt,
       notices: bots.notices(bot),
     );
   }
@@ -502,7 +1158,12 @@ class WorkspaceBridge {
   void _stateChanged() {
     if (_disposed) return;
     _refollow();
-    if (_stateSending) {
+    final urgent =
+        _away &&
+        hasPushToken != null &&
+        !hasPushToken!() &&
+        workspace.threads.any((t) => t.shownStatus == ThreadStatus.needsInput);
+    if ((_away && !urgent) || _stateSending) {
       _stateDirty = true;
       return;
     }
@@ -512,7 +1173,15 @@ class WorkspaceBridge {
 
   void _sendState() {
     _stateTimer = null;
-    if (_disposed || _stateSending) return;
+    final urgent =
+        _away &&
+        hasPushToken != null &&
+        !hasPushToken!() &&
+        workspace.threads.any((t) => t.shownStatus == ThreadStatus.needsInput);
+    if (_disposed || (_away && !urgent) || _stateSending) {
+      if (_away && !_disposed) _stateDirty = true;
+      return;
+    }
     final json = state().toJson();
     if (_stateSent != null && _jsonEquals(json, _stateSent)) return;
     _stateSent = json;
@@ -521,7 +1190,7 @@ class WorkspaceBridge {
     unawaited(
       peer.emit(LinkEvents.state, json).whenComplete(() {
         _stateSending = false;
-        if (_stateDirty && !_disposed) {
+        if (_stateDirty && !_disposed && !_away) {
           _stateDirty = false;
           _stateChanged();
         }
@@ -542,9 +1211,20 @@ class WorkspaceBridge {
       if (!thread.isOpen || identical(thread.session, follow.session)) {
         continue;
       }
+      final wasAttached = follow.isAttached;
       follow.dispose();
       final fresh = _follows[id] = follow.over(thread.session);
-      peer.emit(LinkEvents.session, fresh.start());
+      if (wasAttached || thread.session.needsPrepareForOpen) {
+        fresh.activate();
+      } else {
+        unawaited(thread.session.ensureReview());
+      }
+      if (_away) {
+        fresh.deferFull();
+      } else {
+        final wire = fresh.start();
+        peer.emit(LinkEvents.session, wire);
+      }
     }
   }
 
@@ -589,6 +1269,7 @@ class WorkspaceBridge {
     if (!session.canSend) {
       throw const LinkRemoteException('busy', 'The agent is at work');
     }
+    _follows[idOf(thread)]?.activate();
     final turnId = session.send(
       _message(thread, params, images),
       now: params['now'] == true,
@@ -601,36 +1282,83 @@ class WorkspaceBridge {
 
   Future<Object?> handle(String method, Map<String, Object?> params) async {
     switch (method) {
+      case LinkMethods.ping:
+        return linkPingReply();
       case LinkMethods.state:
-        final json = state().toJson();
+        final sw = Stopwatch()..start();
+        final linkState = state();
+        final json = linkState.toJson();
         _stateSent = json;
+        if (EventLog.current != null) {
+          final bytes = _estimateJsonSizeBounded(json);
+          appEvent(
+            'link',
+            'rpc state ms=${sw.elapsedMilliseconds} bytes=$bytes '
+                'projects=${linkState.projects.length} '
+                'sessions=${linkState.sessions.length} '
+                'bots=${linkState.bots.length} '
+                'groups=${linkState.groups.length}',
+          );
+        }
         return json;
       case LinkMethods.open:
-        final thread = _thread(params['session']);
+        final sw = Stopwatch()..start();
+        final resolved = _threadOrEnsure(params['session']);
+        final thread = resolved.thread;
         final id = idOf(thread);
         if (bots?.botAt(thread.project.path) case final bot?) {
           bots!.seen(bot);
         }
-        _follows.remove(id)?.dispose();
+        _syncOrchestratorWorkerModel(thread, resolved.member);
+        final previous = _follows.remove(id);
+        final sameSession =
+            previous != null && identical(previous.session, thread.session);
+        final carryAttach = sameSession ? previous.takeAttachment() : false;
+        previous?.dispose();
+        final window = params['window'] as int?;
+        final have = [
+          for (final digest in (params['have'] as List?) ?? const [])
+            if (digest is String) digest,
+        ];
         final follow = _follows[id] = _Follow(
           id: id,
+          workspace: workspace,
           session: thread.session,
           peer: peer,
           throttle: throttle,
-          window: params['window'] as int?,
+          window: window,
           pathOf: (full) => _phonePath(thread.project, full),
           sessionOf: _phoneSession,
+          allowOrchestrator: () => _allowsOrchestrator(thread),
           quota: quota,
           acks: acks,
           maxInFlight: maxInFlight,
-        );
-        return follow.startAsync(
-          have: [
-            for (final digest in (params['have'] as List?) ?? const [])
-              if (digest is String) digest,
-          ],
-        );
+          historyWaitTimeout: historyWaitTimeout,
+          hasPushToken: hasPushToken,
+          attached: carryAttach,
+        )..setAway(_away);
+        if (thread.session.needsPrepareForOpen) {
+          follow.activate();
+        } else {
+          unawaited(thread.session.ensureReview());
+        }
+        final wire = await follow.startAsync(have: have);
+        if (EventLog.current != null) {
+          final bytes = _estimateJsonSizeBounded(wire);
+          final items = switch (wire['items']) {
+            final List list => list.length,
+            _ => 0,
+          };
+          appEvent(
+            'link',
+            'rpc open ms=${sw.elapsedMilliseconds} bytes=$bytes '
+                'window=${window ?? -1} have=${have.length} items=$items '
+                'waitedHistoryMs=${follow.waitedHistoryMs}',
+          );
+        }
+        return wire;
       case LinkMethods.earlier:
+        final sw = Stopwatch()..start();
         final follow = _follows[params['session']];
         if (follow == null) {
           throw LinkRemoteException(
@@ -638,7 +1366,21 @@ class WorkspaceBridge {
             'No agent ${params['session']} followed',
           );
         }
-        return follow.earlier(params['count'] as int? ?? 50);
+        final count = params['count'] as int? ?? 50;
+        final result = await follow.earlier(count);
+        if (EventLog.current != null) {
+          final bytes = _estimateJsonSizeBounded(result);
+          final items = switch (result['items']) {
+            final List list => list.length,
+            _ => 0,
+          };
+          appEvent(
+            'link',
+            'rpc earlier ms=${sw.elapsedMilliseconds} bytes=$bytes '
+                'count=$count items=$items',
+          );
+        }
+        return result;
       case LinkMethods.quota:
         final thread = _thread(params['session']);
         await quota?.refresh(thread.session);
@@ -668,10 +1410,12 @@ class WorkspaceBridge {
         }
       case LinkMethods.edit:
         final thread = _thread(params['session']);
-        final index = _messageAt(thread, params);
+        final requireIndex = _editTarget(thread, params);
         final images = await _compacted(params['images']);
+        final index = requireIndex();
         final message = _message(thread, params, images);
         if (message.isEmpty) return null;
+        _follows[idOf(thread)]?.activate();
         thread.session.editMessage(
           index,
           message,
@@ -681,8 +1425,10 @@ class WorkspaceBridge {
         return null;
       case LinkMethods.rewindPlan:
         final thread = _thread(params['session']);
-        final index = _messageAt(thread, params);
-        final files = await thread.session.rewindPlanAt(index);
+        final requireIndex = _editTarget(thread, params);
+        await thread.session.ensureReview();
+        final files = await thread.session.rewindPlanAt(requireIndex());
+        requireIndex(); // The prompt must still exist when the plan arrives.
         return {
           'files': [
             for (final file in files)
@@ -691,7 +1437,13 @@ class WorkspaceBridge {
           'setting': RewindFilesSetting.current().name,
         };
       case LinkMethods.stop:
-        _thread(params['session']).session.stop();
+        final session = _thread(params['session']).session;
+        if (session.runningOrchestratorMemberCount > 0 &&
+            !session.isStreaming) {
+          session.stopOrchestratorMembers();
+        } else {
+          session.stop();
+        }
         return null;
       case LinkMethods.cancelQueued:
         final session = _thread(params['session']).session;
@@ -701,11 +1453,13 @@ class WorkspaceBridge {
         }
         return {'cancelled': await session.cancelQueued(id)};
       case LinkMethods.sendQueuedNow:
-        final session = _thread(params['session']).session;
+        final thread = _thread(params['session']);
+        final session = thread.session;
         final id = params['id'];
         if (id is! String) {
           throw const LinkRemoteException('bad', 'No queued message id');
         }
+        _follows[idOf(thread)]?.activate();
         session.sendQueuedNow(id);
         return null;
       case LinkMethods.moveQueued:
@@ -718,12 +1472,14 @@ class WorkspaceBridge {
         session.moveQueued(id, index);
         return null;
       case LinkMethods.setQueuedHeld:
-        final session = _thread(params['session']).session;
+        final thread = _thread(params['session']);
+        final session = thread.session;
         final id = params['id'];
         final held = params['held'];
         if (id is! String || held is! bool) {
           throw const LinkRemoteException('bad', 'Bad queued hold');
         }
+        if (!held) _follows[idOf(thread)]?.activate();
         final updatedId = await session.setQueuedHeld(id, held: held);
         return {'changed': updatedId != null, 'id': ?updatedId};
       case LinkMethods.answer:
@@ -739,6 +1495,7 @@ class WorkspaceBridge {
         if (answer == null) {
           throw const LinkRemoteException('bad', 'Not an answer');
         }
+        _follows[params['session']]?.activate();
         session.answer(answer);
         return null;
       case LinkMethods.startPlan:
@@ -752,6 +1509,7 @@ class WorkspaceBridge {
         if (!session.canStartPlan) {
           throw const LinkRemoteException('busy', 'The agent is at work');
         }
+        _follows[params['session']]?.activate();
         session.startPlan(workspace.l10n().planStartMessage);
         return null;
       case LinkMethods.choose:
@@ -767,7 +1525,19 @@ class WorkspaceBridge {
             'A bot works as it does',
           );
         }
+        if (kind == 'mode' &&
+            (option == orchestratorWireMode || option == orchestratorModeId) &&
+            !_allowsOrchestrator(thread)) {
+          throw const LinkRemoteException(
+            LinkErrors.unsupported,
+            'Orchestrator mode is not allowed for this session',
+          );
+        }
+        _follows[idOf(thread)]?.activate();
         _choose(thread.session, kind, option);
+        if (kind == 'mode') {
+          _stateChanged();
+        }
         if (kind == 'model') {
           if (bot != null) {
             if (thread.session.models?.selected.id case final model?) {
@@ -808,6 +1578,7 @@ class WorkspaceBridge {
         return null;
       case LinkMethods.keep:
         final session = _thread(params['session']).session;
+        await session.ensureReview();
         switch (_paths(params, session)) {
           case null:
             session.keepAllChanges();
@@ -820,6 +1591,7 @@ class WorkspaceBridge {
         return null;
       case LinkMethods.undo:
         final session = _thread(params['session']).session;
+        await session.ensureReview();
         switch (_paths(params, session)) {
           case null:
             session.undoAllChanges?.call();
@@ -859,7 +1631,7 @@ class WorkspaceBridge {
           read: () => _outputOf(session, task),
           emit: (output) => peer.emit(LinkEvents.output, output.toJson()),
           every: outputEvery,
-        );
+        )..setAway(_away);
         return {'text': _tail(text), 'offset': text.length};
       case LinkMethods.unwatchOutput:
         _watches.remove('${params['session']}\n${params['task']}')?.dispose();
@@ -1133,6 +1905,83 @@ class WorkspaceBridge {
           if (cancel != null && !cancel.isCompleted) cancel.complete();
         }
         return null;
+      case orchestratorSnapshotMethod:
+        final sessionParam =
+            (params['session'] ?? params['sessionId']) as String?;
+        final boardKeyParam = params['boardKey'] as String?;
+        final board = resolveOrchestratorBoard(
+          workspace,
+          sessionId: sessionParam,
+          boardKey: boardKeyParam,
+        );
+        if (board == null) {
+          return {'found': false, 'snapshot': null};
+        }
+        board.runtime.invalidateLiveSnapshot();
+        return {
+          'found': true,
+          'snapshot': encodeOrchestratorBoard(
+            workspace,
+            sessionId: board.sessionId,
+            runtime: board.runtime,
+          ),
+        };
+      case orchestratorStopMemberMethod:
+        final sessionParam =
+            (params['session'] ?? params['sessionId']) as String?;
+        final boardKeyParam = params['boardKey'] as String?;
+        final board = resolveOrchestratorBoard(
+          workspace,
+          sessionId: sessionParam,
+          boardKey: boardKeyParam,
+        );
+        if (board == null) {
+          throw LinkRemoteException(
+            LinkErrors.notFound,
+            'No orchestrator board ${sessionParam ?? boardKeyParam}',
+          );
+        }
+        await stopOrchestratorMember(
+          workspace,
+          board.runtime,
+          member: params['member'] as String?,
+        );
+        return {
+          'ok': true,
+          'snapshot': encodeOrchestratorBoard(
+            workspace,
+            sessionId: board.sessionId,
+            runtime: board.runtime,
+          ),
+        };
+      case orchestratorRetryCoordinatorMethod:
+        final sessionParam =
+            (params['session'] ?? params['sessionId']) as String?;
+        final boardKeyParam = params['boardKey'] as String?;
+        final board = resolveOrchestratorBoard(
+          workspace,
+          sessionId: sessionParam,
+          boardKey: boardKeyParam,
+        );
+        if (board == null) {
+          throw LinkRemoteException(
+            LinkErrors.notFound,
+            'No orchestrator board ${sessionParam ?? boardKeyParam}',
+          );
+        }
+        _follows[board.sessionId]?.activate();
+        await board.runtime.resumeMember(
+          orchestratorCoordinatorName,
+          text: params['text'] as String?,
+        );
+        return {
+          'ok': true,
+          'snapshot': encodeOrchestratorBoard(
+            workspace,
+            sessionId: board.sessionId,
+            runtime: board.runtime,
+          ),
+        };
     }
     throw LinkRemoteException('unknown', 'No such request: $method');
   }
@@ -1220,10 +2069,20 @@ class WorkspaceBridge {
     List<ImageAttachment> images,
   ) {
     var text = (params['text'] as String? ?? '').trim();
-    final named = [
+    final named = <String>[
       for (final mention in (params['mentions'] as List?) ?? const [])
         if (mention is String && mention.isNotEmpty) mention,
     ];
+    for (final file in (params['files'] as List?) ?? const []) {
+      final path = switch (file) {
+        final String p when p.isNotEmpty => p,
+        {'path': final String p} when p.isNotEmpty => p,
+        _ => null,
+      };
+      if (path != null && !named.contains(path)) {
+        named.add(path);
+      }
+    }
     // A workspace's files named from its folders' names: by their
     // paths, as its agent finds them.
     final mentions = <String>[];
@@ -1287,6 +2146,7 @@ class WorkspaceBridge {
     }
     final local = isLocalFileService(files);
     for (final full in candidates) {
+      if (await _isSensitiveCandidate(files, full)) continue;
       String? currentStamp;
       if (local) {
         if (await fileStamp(full) case (final int modified, final int size)) {
@@ -1331,6 +2191,7 @@ class WorkspaceBridge {
     await _reach(project);
     final (:files, paths: _) = _filesOf(project);
     for (final full in _candidates(project, path)) {
+      if (await _isSensitiveCandidate(files, full)) continue;
       if (pieces) {
         final ({int size, int totalSize, int offset, Stream<Uint8List> bytes})
         read;
@@ -1388,18 +2249,69 @@ class WorkspaceBridge {
     return {'path': path};
   }
 
+  /// Maximum raw byte payload accepted by [_uploadPieces] when passed inline
+  /// via `bytesBase64` over a Protocol v3 JSON-RPC frame (23 MiB expands to
+  /// ~30.67 MiB Base64, leaving comfortable headroom for JSON and envelope
+  /// overhead inside the 32 MiB `defaultMaxFrameBytes` ceiling).
+  static const int maxInlineUploadPiecesBytes = 23 * 1024 * 1024;
+
+  static const int _maxInlineUploadPiecesBase64Chars =
+      ((maxInlineUploadPiecesBytes + 2) ~/ 3) * 4;
+
   /// [_upload], the file's bytes in pieces after the request
-  /// ([LinkMethods.uploadPieces]): of any size, written as they come.
+  /// ([LinkMethods.uploadPieces]): of any size, written as they come. Also
+  /// accepts inline `bytesBase64` for Protocol v3 JSON-RPC callers.
   Future<Map<String, Object?>> _uploadPieces(
     Project project,
     Map<String, Object?> params,
   ) async {
-    final pieces =
-        LinkPeer.piecesOf(params) ??
-        (throw const LinkRemoteException('bad', 'No pieces'));
-    final (:files, :path) = await _uploadPath(project, params['name']);
-    await writePiecesThrough(files, path, pieces.bytes);
-    return {'path': path};
+    final pieces = LinkPeer.piecesOf(params);
+    if (pieces != null) {
+      final (:files, :path) = await _uploadPath(project, params['name']);
+      await writePiecesThrough(files, path, pieces.bytes);
+      return {'path': path};
+    }
+    final rawBase64 = params['bytesBase64'];
+    if (rawBase64 is String) {
+      final declaredSize = (params['size'] as num?)?.toInt();
+      if (declaredSize != null && declaredSize < 0) {
+        throw LinkRemoteException('bad', 'Negative size: $declaredSize');
+      }
+      if (declaredSize != null && declaredSize > maxInlineUploadPiecesBytes) {
+        return {'tooLarge': true, 'size': declaredSize};
+      }
+      if (rawBase64.length > _maxInlineUploadPiecesBase64Chars) {
+        final pad = rawBase64.endsWith('==')
+            ? 2
+            : rawBase64.endsWith('=')
+            ? 1
+            : 0;
+        final estimatedSize = (rawBase64.length ~/ 4) * 3 - pad;
+        return {
+          'tooLarge': true,
+          'size': declaredSize ?? (estimatedSize > 0 ? estimatedSize : 0),
+        };
+      }
+      final Uint8List bytes;
+      try {
+        bytes = await _decodeBytesAsync(rawBase64);
+      } on FormatException {
+        throw const LinkRemoteException('bad', 'Not base64');
+      }
+      if (declaredSize != null && declaredSize != bytes.length) {
+        throw LinkRemoteException(
+          'bad',
+          'Size mismatch: expected $declaredSize, got ${bytes.length}',
+        );
+      }
+      if (bytes.length > maxInlineUploadPiecesBytes) {
+        return {'tooLarge': true, 'size': bytes.length};
+      }
+      final (:files, :path) = await _uploadPath(project, params['name']);
+      await files.writeBytes(path, bytes);
+      return {'path': path};
+    }
+    throw const LinkRemoteException('bad', 'No pieces');
   }
 
   /// Where a file the phone sends, [name], goes for [project]'s agent
@@ -1516,11 +2428,204 @@ class WorkspaceBridge {
 
   /// [path] anywhere on [project]'s machine, by its full path (a log in
   /// /tmp, what an agent or its subagent read elsewhere): the phone is the
-  /// user's own, and opens what they would here. Null for one not full.
+  /// user's own, and opens what they would here. Null for one not full or
+  /// matching a sensitive credential/key/state location.
   String? _anywhere(Project project, String path) {
     final paths = _filesOf(project).paths;
     path = nativePath(path, paths);
-    return paths.isAbsolute(path) ? paths.normalize(path) : null;
+    if (!paths.isAbsolute(path)) return null;
+    final normalized = paths.normalize(path);
+    if (isSensitiveExternalPath(normalized)) return null;
+    return normalized;
+  }
+
+  static String? _cachedDataDirKey;
+  static List<String> _cachedSensitivePrefixes = const [];
+
+  static List<String> _sensitiveDataPrefixes() {
+    final dataDir = DataDirectory.current.path;
+    if (_cachedDataDirKey == dataDir) return _cachedSensitivePrefixes;
+    final prefixes = <String>{};
+    for (final raw in [
+      DataDirectory.current.stateDir,
+      p.join(dataDir, 'secrets'),
+    ]) {
+      prefixes.add(_normalizeForPolicy(p.normalize(raw)));
+      try {
+        final resolved = Directory(raw).resolveSymbolicLinksSync();
+        prefixes.add(_normalizeForPolicy(resolved));
+      } on Object {
+        // Directory may not exist yet (e.g. under test).
+      }
+    }
+    _cachedDataDirKey = dataDir;
+    return _cachedSensitivePrefixes = [
+      for (final prefix in prefixes) prefix.replaceFirst(RegExp(r'/+$'), ''),
+    ];
+  }
+
+  /// Normalizes slashes, case, Windows extended-length prefixes (`\\?\`,
+  /// `\\?\UNC\`, `\\.\`), and NTFS alternate data streams (`::$DATA`) before
+  /// policy evaluation.
+  static String _normalizeForPolicy(String value, {bool? isWindows}) {
+    var out = value.replaceAll(r'\', '/').toLowerCase();
+    final lowerValue = value.toLowerCase();
+    final hasExtendedPrefix =
+        lowerValue.startsWith(r'\\?\') ||
+        lowerValue.startsWith(r'\\.\') ||
+        lowerValue.startsWith('//?/') ||
+        lowerValue.startsWith('//./');
+    final hasUncBackslash = value.startsWith(r'\\');
+    if (out.startsWith('//?/unc/')) {
+      out = '//${out.substring(8)}';
+    } else if (out.startsWith('//?/') || out.startsWith('//./')) {
+      out = out.substring(4);
+    }
+    final hasWindowsDrive = RegExp(r'^[a-z]:').hasMatch(out);
+    // Strip NTFS alternate data streams such as `file.json::$DATA` only for
+    // Windows paths (or when running on Windows), preserving POSIX directory
+    // and file names that legitimately contain `:`.
+    if ((isWindows ?? Platform.isWindows) ||
+        hasWindowsDrive ||
+        hasExtendedPrefix ||
+        hasUncBackslash) {
+      final colonBase = hasWindowsDrive ? 2 : 0;
+      final streamColon = out.indexOf(':', colonBase);
+      if (streamColon != -1) {
+        out = out.substring(0, streamColon);
+      }
+    }
+    final isUnc = out.startsWith('//');
+    out = out.replaceAll(RegExp(r'/+'), '/');
+    if (isUnc && !out.startsWith('//')) out = '/$out';
+    if (out.length > 1) {
+      out = out.replaceFirst(RegExp(r'/+$'), '');
+    }
+    return out;
+  }
+
+  /// Checks both the logical candidate path and (for local files) its resolved
+  /// symlink target against [isSensitiveExternalPath].
+  static Future<bool> _isSensitiveCandidate(
+    IdeFileService files,
+    String candidate,
+  ) async {
+    if (isSensitiveExternalPath(candidate)) return true;
+    if (!isLocalFileService(files)) return false;
+    try {
+      final resolved = await File(candidate).resolveSymbolicLinks();
+      if (isSensitiveExternalPath(resolved)) return true;
+    } on Object {
+      // Missing file or dangling symlink; let the file service handle it
+      // unless it's already blocked logically above.
+    }
+    return false;
+  }
+
+  /// Whether [path] refers to a high-risk credential, private key, or
+  /// BaoCode internal state location that must never be served through the
+  /// phone link file endpoints.
+  @visibleForTesting
+  static bool isSensitiveExternalPath(String path, {bool? isWindows}) {
+    final candidate = _normalizeForPolicy(path, isWindows: isWindows);
+
+    // Block BaoCode's own state/secrets directories (e.g. mobile.json key),
+    // including resolved realpath variants.
+    for (final prefix in _sensitiveDataPrefixes()) {
+      if (candidate == prefix || candidate.startsWith('$prefix/')) {
+        return true;
+      }
+    }
+
+    // Check normalized segment-level sensitive directories.
+    const sensitiveSegments = [
+      '/.ssh/',
+      '/.gnupg/',
+      '/.aws/',
+      '/.kube/',
+      '/.azure/',
+      '/.config/gcloud/',
+      '/.baocode/state/',
+      '/.baocode/secrets/',
+      '/application support/baocode/state/',
+      '/application support/baocode/secrets/',
+      '/appdata/roaming/baocode/state/',
+      '/appdata/roaming/baocode/secrets/',
+      '/appdata/local/baocode/state/',
+      '/appdata/local/baocode/secrets/',
+      '/.config/baocode/state/',
+      '/.config/baocode/secrets/',
+      '/library/keychains/',
+      '/windows/system32/config/',
+      '/appdata/local/microsoft/credentials/',
+      '/appdata/roaming/microsoft/credentials/',
+      '/appdata/roaming/microsoft/protect/',
+    ];
+    final matchBase = RegExp(r'^[a-z]:[^/]').hasMatch(candidate)
+        ? '${candidate.substring(0, 2)}/${candidate.substring(2)}'
+        : candidate;
+    final padded = '$matchBase/';
+    for (final segment in sensitiveSegments) {
+      if (padded.contains(segment)) return true;
+    }
+
+    // Block BaoCode mobile identity file regardless of custom data dir layout.
+    if (matchBase.endsWith('/mobile.json') &&
+        (matchBase.contains('/state/') || matchBase.contains('baocode'))) {
+      return true;
+    }
+
+    const sensitiveSuffixes = [
+      '/.docker/config.json',
+      '/.netrc',
+      '/.git-credentials',
+      '/.npmrc',
+      '/.pypirc',
+      '/.claude/.credentials.json',
+      '/.codex/auth.json',
+      '/gh/hosts.yml',
+      '/cookies.sqlite',
+      '/cookies.binarycookies',
+      '/config-dir.json',
+    ];
+    for (final suffix in sensitiveSuffixes) {
+      if (candidate.endsWith(suffix)) return true;
+    }
+
+    const exactSystemFiles = {
+      '/etc/shadow',
+      '/etc/gshadow',
+      '/etc/master.passwd',
+      '/etc/sudoers',
+      '/private/etc/shadow',
+      '/private/etc/gshadow',
+      '/private/etc/master.passwd',
+      '/private/etc/sudoers',
+    };
+    if (exactSystemFiles.contains(candidate)) return true;
+    if (RegExp(r'^/proc/[^/]+/environ$').hasMatch(candidate)) return true;
+
+    const browserDirs = [
+      '/google/chrome/',
+      '/chromium/',
+      '/microsoft/edge/',
+      '/brave-browser/',
+      '/mozilla/firefox/',
+      '/safari/',
+      '/arc/',
+    ];
+    const browserFiles = [
+      '/cookies',
+      '/login data',
+      '/key4.db',
+      '/logins.json',
+      '/web data',
+    ];
+    if (browserDirs.any(candidate.contains) &&
+        browserFiles.any(candidate.endsWith)) {
+      return true;
+    }
+    return false;
   }
 
   /// The folders [project]'s files are in, each with the name the phone
@@ -1653,6 +2758,7 @@ class WorkspaceBridge {
     String? full;
     String? text;
     for (final candidate in _candidates(project, path)) {
+      if (await _isSensitiveCandidate(files, candidate)) continue;
       try {
         text = await files.read(candidate);
         full = candidate;
@@ -1765,9 +2871,22 @@ class WorkspaceBridge {
   }
 
   static void _choose(ChatSession session, String kind, String id) {
+    if (kind == 'mode') {
+      if (id == orchestratorWireMode || id == orchestratorModeId) {
+        session.enterOrchestratorMode();
+        return;
+      }
+      final modes = session.modes;
+      final option = modes?.options.where((o) => o.id == id).firstOrNull;
+      if (option != null) {
+        modes!.onSelected(option);
+      } else if (session.isOrchestratorMode) {
+        session.exitOrchestratorMode(nextMode: id.isEmpty ? 'agent' : id);
+      }
+      return;
+    }
     final KernelChoice? choice = switch (kind) {
       'model' => session.models,
-      'mode' => session.modes,
       'permission' => session.permissions,
       _ => null,
     };
@@ -1791,36 +2910,54 @@ class WorkspaceBridge {
 class _Follow {
   _Follow({
     required this.id,
+    required this.workspace,
     required this.session,
     required this.peer,
     required this.throttle,
     required this.pathOf,
     required this.sessionOf,
+    required this.allowOrchestrator,
     this.window,
     this.quota,
     this.acks = false,
     this.maxInFlight = 2,
-  });
+    this.historyWaitTimeout = const Duration(seconds: 15),
+    this.hasPushToken,
+    bool attached = false,
+  }) {
+    _attached = attached;
+  }
 
   final String id;
+  final Workspace workspace;
   final ChatSession session;
   final LinkPeer peer;
   final Duration throttle;
   final bool acks;
   final int maxInFlight;
+  final Duration historyWaitTimeout;
+  final bool Function()? hasPushToken;
+  final bool Function() allowOrchestrator;
+
+  /// Milliseconds spent waiting for [ChatSession.loadingHistory] on open.
+  int waitedHistoryMs = 0;
 
   /// The same following, of [session] (its conversation read anew).
   _Follow over(ChatSession session) => _Follow(
     id: id,
+    workspace: workspace,
     session: session,
     peer: peer,
     throttle: throttle,
     pathOf: pathOf,
     sessionOf: sessionOf,
+    allowOrchestrator: allowOrchestrator,
     window: window,
     quota: quota,
     acks: acks,
     maxInFlight: maxInFlight,
+    historyWaitTimeout: historyWaitTimeout,
+    hasPushToken: hasPushToken,
   );
 
   /// How many of the last items the phone follows at first, if it pages
@@ -1901,10 +3038,36 @@ class _Follow {
   DateTime? _lastSent;
   bool _attached = false;
   bool _listening = false;
+  bool _away = false;
+  bool _pendingFull = false;
   bool _disposed = false;
   Future<void>? _preparing;
+  Completer<void>? _historyWaiter;
+  OrchestratorRuntime? _orchestrator;
+  Timer? _orchTimer;
+  Map<String, Object?>? _lastOrchSent;
+  bool _orchDirty = false;
 
-  bool get _paused => _sending || (acks && _seq - _acked >= maxInFlight);
+  bool get isAttached => _attached;
+
+  /// Transfers ownership of the session attachment to a replacement [_Follow]
+  /// so disposing the old one does not drop [_views] and release the CLI.
+  bool takeAttachment() {
+    if (!_attached) return false;
+    _attached = false;
+    return true;
+  }
+
+  bool get _hasUrgentInteraction =>
+      _away &&
+      hasPushToken != null &&
+      !hasPushToken!() &&
+      session.pendingInteraction != null;
+
+  bool get _paused =>
+      (_away && !_hasUrgentInteraction) ||
+      _sending ||
+      (acks && _seq - _acked >= maxInFlight);
 
   /// Slims what follows the first update against what was sent (see
   /// [LinkSessionWire]).
@@ -1914,21 +3077,163 @@ class _Follow {
   /// [_update] when it was sent.
   Object? _before;
 
-  void _attach() {
-    if (_attached) return;
+  /// Activates the underlying session (starting its kernel process and review
+  /// watcher) once the phone actually interacts with it rather than merely
+  /// browsing history.
+  void activate() {
+    if (_attached || _disposed) return;
     _attached = true;
     session.attach();
+  }
+
+  /// Defers emitting the initial full snapshot until the phone returns from
+  /// [setAway](false), avoiding consuming the [_slimmer] baseline while away.
+  void deferFull() {
+    _away = true;
+    _pendingFull = true;
+    _dirty = true;
+    _prependedSeen = session.prependedCount;
+    if (window case final window?) {
+      _from = math.max(0, session.itemCount - window);
+    }
+    _listen();
+  }
+
+  void setAway(bool away) {
+    if (_disposed || _away == away) return;
+    _away = away;
+    if (away) {
+      if (_timer != null) {
+        _timer?.cancel();
+        _timer = null;
+        _dirty = true;
+      }
+      if (_orchTimer != null) {
+        _orchTimer?.cancel();
+        _orchTimer = null;
+        _orchDirty = true;
+      }
+      return;
+    }
+    _timer?.cancel();
+    _timer = null;
+    if (_orchDirty) {
+      _orchDirty = false;
+      _scheduleOrchestratorEmit(immediate: true);
+    }
+    if (_sending) {
+      _dirty = true;
+      return;
+    }
+    if (_pendingFull) {
+      if (!_paused) {
+        _dirty = false;
+        unawaited(_flushAsync());
+      } else {
+        _dirty = true;
+      }
+      return;
+    }
+    if (_dirty && !_paused) {
+      _dirty = false;
+      _schedule();
+    }
+  }
+
+  Future<void> _waitForHistory() async {
+    if (!session.loadingHistory || _disposed) return;
+    final sw = Stopwatch()..start();
+    final waiter = Completer<void>();
+    _historyWaiter = waiter;
+    void onSession() {
+      if ((!session.loadingHistory || _disposed) && !waiter.isCompleted) {
+        waiter.complete();
+      }
+    }
+
+    final timer = Timer(historyWaitTimeout, () {
+      if (!waiter.isCompleted) waiter.complete();
+    });
+    session.addListener(onSession);
+    try {
+      if (session.loadingHistory && !_disposed) {
+        await waiter.future;
+      }
+    } finally {
+      timer.cancel();
+      session.removeListener(onSession);
+      if (identical(_historyWaiter, waiter)) _historyWaiter = null;
+      waitedHistoryMs = sw.elapsedMilliseconds;
+    }
   }
 
   void _listen() {
     if (_listening || _disposed) return;
     _listening = true;
     session.addListener(_changed);
+    _syncOrchestratorSubscription(emitIfActive: true);
     if (quota case final quota?) {
       quota.changes.addListener(_changed);
       // Not known, or old: nothing on the desktop may be asking now.
       unawaited(quota.refresh(session, force: false).catchError((_) {}));
     }
+  }
+
+  void _syncOrchestratorSubscription({bool emitIfActive = false}) {
+    if (_disposed) return;
+    final runtime = session.orchestratorOrNull;
+    if (identical(runtime, _orchestrator)) return;
+    _orchestrator?.removeListener(_onOrchestratorChanged);
+    _orchestrator = runtime;
+    if (runtime == null) return;
+    runtime.addListener(_onOrchestratorChanged);
+    if (emitIfActive && (runtime.isEnabled || runtime.hasActivity)) {
+      _scheduleOrchestratorEmit(immediate: true);
+    }
+  }
+
+  void _onOrchestratorChanged() {
+    if (_disposed) return;
+    _scheduleOrchestratorEmit();
+  }
+
+  void _scheduleOrchestratorEmit({bool immediate = false}) {
+    if (_disposed) return;
+    if (_away) {
+      _orchDirty = true;
+      return;
+    }
+    if (_orchTimer != null) {
+      if (!immediate) return;
+      _orchTimer?.cancel();
+      _orchTimer = null;
+    }
+    _orchTimer = Timer(
+      immediate ? Duration.zero : throttle,
+      _emitOrchestratorSnapshot,
+    );
+  }
+
+  void _emitOrchestratorSnapshot() {
+    _orchTimer = null;
+    if (_disposed) return;
+    if (_away) {
+      _orchDirty = true;
+      return;
+    }
+    final runtime = _orchestrator;
+    if (runtime == null) return;
+    if (_lastOrchSent == null && !runtime.isEnabled && !runtime.hasActivity) {
+      return;
+    }
+    final next = WorkspaceBridge.encodeOrchestratorBoard(
+      workspace,
+      sessionId: id,
+      runtime: runtime,
+    );
+    if (_lastOrchSent != null && _jsonEquals(next, _lastOrchSent)) return;
+    _lastOrchSent = next;
+    peer.emit(WorkspaceBridge.orchestratorEvent, next);
   }
 
   /// Follows [session]: all of it at first, or the last of it with a
@@ -1940,7 +3245,6 @@ class _Follow {
     if (window case final window?) {
       _from = math.max(0, session.itemCount - window);
     }
-    _attach();
     _listen();
     if (_had(have) case (:final from, :final same)) {
       _from = from;
@@ -1954,10 +3258,12 @@ class _Follow {
     return _slimmer.encode(_update(full: true)!, full: true);
   }
 
-  /// Async [start] for [LinkMethods.open]: pre-warms large uncached image
+  /// Async [start] for [LinkMethods.open]: waits for cold history replay to
+  /// finish before [have] matching, then pre-warms large uncached image
   /// base64 and heavy [have] digests / slimming off the UI isolate while
   /// holding [_sending] and [_preparing], so no delta or [earlier] call can
   /// interleave or race on [_slimmer] before the initial response returns.
+  /// Read-only browsing does not call [ChatSession.attach] (no CLI cold start).
   Future<Map<String, Object?>> startAsync({
     List<String> have = const [],
   }) async {
@@ -1966,7 +3272,8 @@ class _Follow {
     final preparing = Completer<void>();
     _preparing = preparing.future;
     try {
-      _attach();
+      await _waitForHistory();
+      if (_disposed) return const {};
       final total = session.itemCount;
       final cap = window;
       final lowest = have.isNotEmpty
@@ -2199,6 +3506,7 @@ class _Follow {
 
   void _changed() {
     if (_disposed) return;
+    _syncOrchestratorSubscription(emitIfActive: true);
     if (_paused) {
       _dirty = true;
       return;
@@ -2245,14 +3553,26 @@ class _Follow {
     final preparing = Completer<void>();
     _preparing = preparing.future;
     try {
+      final isPendingFull = _pendingFull;
+      if (isPendingFull) {
+        _pendingFull = false;
+        _sent = const [];
+        _sentEncoded = const [];
+        _restSent = null;
+        _slimmer = LinkSessionSlimmer();
+        _prependedSeen = session.prependedCount;
+        if (window case final window?) {
+          _from = math.max(0, session.itemCount - window);
+        }
+      }
       final uncached = _uncachedPendingImages();
       if (uncached.isNotEmpty) {
         await _base64Cache.warm(uncached);
         if (_disposed) return;
       }
-      final update = _update();
+      final update = _update(full: isPendingFull);
       if (update == null) return;
-      final full = update.start == 0 && _wasFull;
+      final full = isPendingFull || (update.start == 0 && _wasFull);
       final wire = await _slimEncode(
         update,
         full: full,
@@ -2500,10 +3820,32 @@ class _Follow {
       ),
       null => null,
     };
+    LinkChoice? modeChoice() {
+      final modes = session.modes;
+      final includeOrchestrator =
+          allowOrchestrator() || session.isOrchestratorMode;
+      if (modes == null) {
+        if (!session.isOrchestratorMode) return null;
+        return const LinkChoice(
+          kind: 'mode',
+          selected: WorkspaceBridge.orchestratorWireMode,
+          options: [WorkspaceBridge._orchestratorModeOption],
+        );
+      }
+      return LinkChoice(
+        kind: 'mode',
+        selected: WorkspaceBridge.wireModeOf(session),
+        options: [
+          for (final option in modes.options) _option(option),
+          if (includeOrchestrator) WorkspaceBridge._orchestratorModeOption,
+        ],
+      );
+    }
+
     final model = session.models;
     return [
       ?of('model', model),
-      ?of('mode', session.modes),
+      ?modeChoice(),
       ?of('permission', session.permissions),
       if (model != null)
         for (final setting in session.modelSettings(model.selected.id))
@@ -2529,6 +3871,13 @@ class _Follow {
     if (_disposed) return;
     _disposed = true;
     _timer?.cancel();
+    _orchTimer?.cancel();
+    _orchTimer = null;
+    _orchestrator?.removeListener(_onOrchestratorChanged);
+    _orchestrator = null;
+    if (_historyWaiter case final waiter? when !waiter.isCompleted) {
+      waiter.complete();
+    }
     if (_listening) {
       _listening = false;
       session.removeListener(_changed);
@@ -2824,6 +4173,43 @@ bool _jsonEquals(Object? a, Object? b) {
   return a == b;
 }
 
+/// Bounded JSON byte-size estimator used only when [EventLog.current] is
+/// enabled, avoiding full-tree walks on large payloads.
+int _estimateJsonSizeBounded(
+  Object? value, {
+  int limit = 4 * 1024 * 1024,
+  int maxNodes = 2000,
+}) {
+  final visited = [0];
+  int walk(Object? node, int remaining) {
+    if (remaining <= 0 || visited[0] >= maxNodes) return 0;
+    visited[0]++;
+    if (node == null || node is bool) return 5;
+    if (node is num) return 8;
+    if (node is String) return node.length + 2;
+    var total = 2;
+    if (node is List) {
+      for (final element in node) {
+        total += walk(element, remaining - total) + 1;
+        if (total >= remaining || visited[0] >= maxNodes) return total;
+      }
+      return total;
+    }
+    if (node is Map) {
+      for (final MapEntry(:key, :value) in node.entries) {
+        total += (key is String ? key.length + 3 : 8);
+        if (total >= remaining || visited[0] >= maxNodes) return total;
+        total += walk(value, remaining - total) + 1;
+        if (total >= remaining || visited[0] >= maxNodes) return total;
+      }
+      return total;
+    }
+    return 16;
+  }
+
+  return walk(value, limit);
+}
+
 /// Rough serialized size of JSON-shaped [value], stopping once [limit] is hit.
 int _estimateJsonSize(Object? value, {int limit = _isolateJsonThreshold}) {
   if (value == null || value is bool) return 5;
@@ -2895,14 +4281,21 @@ class OutputWatch {
   /// The end of what the phone has, to tell more added from it rewritten.
   String _end;
   bool _looking = false;
+  bool _away = false;
   bool _disposed = false;
 
+  void setAway(bool away) {
+    if (_disposed || _away == away) return;
+    _away = away;
+    if (!away) unawaited(_look());
+  }
+
   Future<void> _look() async {
-    if (_looking || _disposed) return;
+    if (_looking || _away || _disposed) return;
     _looking = true;
     try {
       final text = await read();
-      if (text == null || _disposed || text.length == _length) return;
+      if (text == null || _disposed || _away || text.length == _length) return;
       final follows =
           text.length > _length &&
           text.substring(_length - _end.length, _length) == _end;

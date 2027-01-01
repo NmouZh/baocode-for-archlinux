@@ -3,33 +3,335 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
-/// Ends the process [pid] and every process it started, as a command's
+import 'process_tree_native.dart';
+
+export 'process_tree_native.dart'
+    show
+        PosixEscalationPlan,
+        ProcessTableEntry,
+        ProcessTreePlan,
+        ProcessTreeSnapshot,
+        WindowsChildJob,
+        WindowsProcessIdentity,
+        collectProcessTree,
+        evaluateWindowsTerminateGuard,
+        isProtectedWindowsProcessName,
+        parsePosixEtimeSeconds,
+        parseProcessTable,
+        parseProcessTableWithCommands,
+        planPosixEscalation,
+        posixIsProcessAlive,
+        posixKillPid,
+        posixKillProcessGroup,
+        posixOwnPgid,
+        posixPgidOf,
+        posixProcessGroupHasMembers,
+        posixSignalNumber,
+        reapWindowsSnapshotSurvivors,
+        snapshotProcessTreeSync,
+        trackManagedChildProcess,
+        windowsIsProcessAlive,
+        windowsListProcessRelations,
+        windowsProcessIdentity,
+        windowsTerminatePid;
+
+/// Ends the process [targetPid] and every process it started, as a command's
 /// shell leaves its children running when only it is killed. [windows]
 /// for Windows' way of it (where this runs, when not given).
-Future<void> killTree(int pid, {bool force = false, bool? windows}) async {
+Future<void> killTree(
+  int targetPid, {
+  bool force = false,
+  bool? windows,
+  int? pgid,
+  int? creationTime,
+  Future<void>? exited,
+  ProcessTreeSnapshot? initialSnapshot,
+  WindowsChildJob? childJob,
+  Duration escalationDelay = const Duration(seconds: 2),
+  ProcessTreeSnapshot Function(int pid)? windowsSnapshot,
+  void Function(ProcessTreeSnapshot snapshot)? windowsReapSurvivors,
+  bool Function(int pid, {int? expectedCreationTime})? windowsTerminate,
+}) async {
+  if (targetPid <= 1 || targetPid == pid) {
+    childJob?.terminateAndClose();
+    return;
+  }
+  var rootExited = false;
+  var exitedUnsupported = false;
+  if (exited != null) {
+    unawaited(
+      exited.then<void>(
+        (_) => rootExited = true,
+        onError: (Object error) {
+          // `IsolateProcess.exitCode` fails with UnsupportedError for
+          // `ProcessStartMode.detachedWithStdio`; never treat that as exited.
+          if (error is UnsupportedError) {
+            exitedUnsupported = true;
+          } else {
+            rootExited = true;
+          }
+        },
+      ),
+    );
+    // Drain pending microtasks (including chained `.then` futures) so an
+    // already-completed [exited] marks [rootExited] before inspecting
+    // [targetPid] on either Windows or POSIX.
+    await Future<void>.delayed(Duration.zero);
+  }
+  final effectiveExited = exitedUnsupported ? null : exited;
   if (windows ?? Platform.isWindows) {
-    try {
-      await Process.run('taskkill', ['/T', '/F', '/PID', '$pid']);
-    } on ProcessException {
-      Process.killPid(pid);
+    void reapSnapshot(ProcessTreeSnapshot snap) {
+      if (windowsReapSurvivors != null) {
+        windowsReapSurvivors(snap);
+      } else if (windowsTerminate != null) {
+        reapWindowsSnapshotSurvivors(snap, terminate: windowsTerminate);
+      } else if (Platform.isWindows) {
+        reapWindowsSnapshotSurvivors(snap);
+      }
+    }
+
+    // Capture a single creationTime-monotonic snapshot BEFORE terminating the
+    // job so any grandchild spawned in the tiny Process.start -> Job.attach
+    // window can still be reaped precisely by (pid, expectedCreationTime) after
+    // TerminateJobObject without ever re-scanning or calling taskkill.
+    final preJobSnapshot =
+        initialSnapshot ??
+        (rootExited
+            ? null
+            : (windowsSnapshot != null
+                  ? windowsSnapshot(targetPid)
+                  : (Platform.isWindows
+                        ? snapshotProcessTreeSync(
+                            targetPid,
+                            expectedCreationTime: creationTime,
+                          )
+                        : null)));
+
+    final jobTerminated = childJob?.terminateAndClose() ?? false;
+    if (jobTerminated) {
+      if (!rootExited && effectiveExited != null) {
+        await effectiveExited
+            .then<void>(
+              (_) => rootExited = true,
+              onError: (Object error) {
+                if (error is! UnsupportedError) rootExited = true;
+              },
+            )
+            .timeout(const Duration(milliseconds: 150), onTimeout: () {});
+      }
+      if (preJobSnapshot != null && preJobSnapshot.descendants.isNotEmpty) {
+        reapSnapshot(preJobSnapshot);
+      }
+      return;
+    }
+
+    if (rootExited) {
+      if (initialSnapshot != null) {
+        reapSnapshot(initialSnapshot);
+      }
+      return;
+    }
+
+    if (preJobSnapshot != null) {
+      reapSnapshot(preJobSnapshot);
+    }
+
+    final expectedRootTime =
+        creationTime ?? preJobSnapshot?.rootWindowsCreationTime;
+    if (windowsTerminate != null) {
+      if (expectedRootTime != null && expectedRootTime > 0) {
+        windowsTerminate(targetPid, expectedCreationTime: expectedRootTime);
+      }
+    } else if (Platform.isWindows) {
+      // Never spawn `taskkill /T /F` (it does not verify creationTime and can
+      // walk into system trees on dead-parent PID reuse).
+      if (expectedRootTime != null && expectedRootTime > 0) {
+        windowsTerminatePid(targetPid, expectedCreationTime: expectedRootTime);
+      }
+    } else if (windowsSnapshot == null && windowsReapSurvivors == null) {
+      // Non-Windows host running `killTree(pid, windows: true)` without
+      // injected Windows callbacks.
+      try {
+        Process.killPid(targetPid);
+      } on Object {
+        // Already exited.
+      }
     }
     return;
   }
-  final tree = <int>[pid, ...await _descendants(pid)];
+
+  final initialRead = await _readPosixProcessTableWithCommands();
+  final ownPgid = posixOwnPgid();
+  final livePgid = rootExited ? pgid : (pgid ?? posixPgidOf(targetPid));
+  final snapshotPlan = rootExited
+      ? (
+          descendants: const <int>[],
+          childIsolatedPgids: const <int>{},
+          rootIsolatedPgids: <int>{
+            if (pgid != null &&
+                pgid > 1 &&
+                pgid == targetPid &&
+                ownPgid != null &&
+                ownPgid > 1 &&
+                pgid != ownPgid)
+              pgid,
+          },
+        )
+      : collectProcessTree(
+          targetPid,
+          initialRead.table,
+          ownPgid: ownPgid,
+          knownPgid: livePgid,
+          windows: false,
+        );
+  final descendants = <int>[
+    ...?initialSnapshot?.descendants,
+    for (final d in snapshotPlan.descendants)
+      if (!(initialSnapshot?.descendants.contains(d) ?? false)) d,
+  ];
+  final childGroups = <int>{
+    ...?initialSnapshot?.childIsolatedPgids,
+    ...snapshotPlan.childIsolatedPgids,
+  };
+  final rootGroups = <int>{
+    ...?initialSnapshot?.rootIsolatedPgids,
+    ...snapshotPlan.rootIsolatedPgids,
+  };
+  final initialCommands = <int, String>{
+    if (!rootExited)
+      for (final p in [targetPid, ...descendants]) p: ?initialRead.commands[p],
+    ...?initialSnapshot?.posixCommands,
+  };
+  final mergedSnapshot = ProcessTreeSnapshot(
+    rootPid: targetPid,
+    descendants: descendants,
+    childIsolatedPgids: childGroups,
+    rootIsolatedPgids: rootGroups,
+    posixCommands: initialCommands,
+  );
+  if (rootExited && mergedSnapshot.isEmpty) return;
+
   final signal = force ? ProcessSignal.sigkill : ProcessSignal.sigterm;
-  // The children first, so none is left orphaned to go on.
-  for (final id in tree.reversed) {
-    Process.killPid(id, signal);
+
+  if (rootExited) {
+    final initialEscalation = planPosixEscalation(
+      targetPid: targetPid,
+      rootExited: true,
+      merged: mergedSnapshot,
+      liveTable: initialRead.table,
+      ownPgid: ownPgid,
+      knownPgid: pgid,
+      initialCommands: initialCommands,
+      liveCommands: initialRead.commands,
+      isPidAlive: posixIsProcessAlive,
+    );
+    for (final group in initialEscalation.childGroups) {
+      posixKillProcessGroup(group, signal, ownPgid: ownPgid);
+    }
+    for (var i = initialEscalation.descendants.length - 1; i >= 0; i--) {
+      posixKillPid(initialEscalation.descendants[i], signal);
+    }
+    for (final group in initialEscalation.rootGroups) {
+      posixKillProcessGroup(group, signal, ownPgid: ownPgid);
+    }
+  } else {
+    // Signal descendants and their isolated process groups bottom-up BEFORE the
+    // parent so the parent exiting cannot reparent survivors to PID 1 before we
+    // reach them.
+    for (final group in childGroups) {
+      posixKillProcessGroup(group, signal, ownPgid: ownPgid);
+    }
+    for (var i = descendants.length - 1; i >= 0; i--) {
+      posixKillPid(descendants[i], signal);
+    }
+    for (final group in rootGroups) {
+      posixKillProcessGroup(group, signal, ownPgid: ownPgid);
+    }
+    posixKillPid(targetPid, signal);
   }
   if (force) return;
-  // What does not end on being asked is made to.
+
+  final initialRootCommand = initialCommands[targetPid];
+
+  // Escalate any survivors after [escalationDelay], checking exit status and
+  // live command identity so reused PIDs/PGIDs are never signaled.
   unawaited(
-    Future<void>.delayed(const Duration(seconds: 2), () {
-      for (final id in tree) {
-        Process.killPid(id, ProcessSignal.sigkill);
+    Future<void>.delayed(escalationDelay, () async {
+      final liveRead = await _readPosixProcessTableWithCommands();
+      final currentOwnPgid = posixOwnPgid();
+      final byPid = {for (final entry in liveRead.table) entry.pid: entry};
+      var effectiveRootExited = rootExited || !byPid.containsKey(targetPid);
+      if (!effectiveRootExited &&
+          initialRootCommand != null &&
+          initialRootCommand.isNotEmpty) {
+        final liveRootCommand = liveRead.commands[targetPid];
+        if (liveRootCommand != null && liveRootCommand != initialRootCommand) {
+          effectiveRootExited = true;
+        }
+      }
+
+      final escalation = planPosixEscalation(
+        targetPid: targetPid,
+        rootExited: effectiveRootExited,
+        merged: mergedSnapshot,
+        liveTable: liveRead.table,
+        ownPgid: currentOwnPgid,
+        knownPgid: pgid,
+        initialCommands: initialCommands,
+        liveCommands: liveRead.commands,
+        isPidAlive: posixIsProcessAlive,
+      );
+
+      for (final group in escalation.childGroups) {
+        if (!posixProcessGroupHasMembers(group, ownPgid: currentOwnPgid)) {
+          continue;
+        }
+        posixKillProcessGroup(
+          group,
+          ProcessSignal.sigkill,
+          ownPgid: currentOwnPgid,
+        );
+      }
+      for (var i = escalation.descendants.length - 1; i >= 0; i--) {
+        posixKillPid(escalation.descendants[i], ProcessSignal.sigkill);
+      }
+      for (final group in escalation.rootGroups) {
+        if (!posixProcessGroupHasMembers(group, ownPgid: currentOwnPgid)) {
+          continue;
+        }
+        posixKillProcessGroup(
+          group,
+          ProcessSignal.sigkill,
+          ownPgid: currentOwnPgid,
+        );
+      }
+      if (escalation.killRoot && byPid.containsKey(targetPid)) {
+        posixKillPid(targetPid, ProcessSignal.sigkill);
       }
     }),
   );
+}
+
+Future<({List<ProcessTableEntry> table, Map<int, String> commands})>
+_readPosixProcessTableWithCommands() async {
+  try {
+    final result = await Process.run('ps', const [
+      '-ewwo',
+      'pid=,ppid=,pgid=,command=',
+    ]);
+    if (result.exitCode != 0) {
+      return (
+        table: const <ProcessTableEntry>[],
+        commands: const <int, String>{},
+      );
+    }
+    return parseProcessTableWithCommands('${result.stdout}');
+  } on Object {
+    return (
+      table: const <ProcessTableEntry>[],
+      commands: const <int, String>{},
+    );
+  }
 }
 
 /// [environment] as a process is given it on Windows (when [windows];
@@ -80,34 +382,6 @@ class ProcessOutput {
     } on Object {
       // A pipe that broke: what came of it is all there is.
     }
-  }
-}
-
-Future<List<int>> _descendants(int pid) async {
-  try {
-    final result = await Process.run('ps', ['-A', '-o', 'pid=,ppid=']);
-    final children = <int, List<int>>{};
-    for (final line in '${result.stdout}'.split('\n')) {
-      final parts = line.trim().split(RegExp(r'\s+'));
-      if (parts.length != 2) continue;
-      final child = int.tryParse(parts[0]);
-      final parent = int.tryParse(parts[1]);
-      if (child == null || parent == null) continue;
-      (children[parent] ??= []).add(child);
-    }
-    final out = <int>[];
-    final pending = [pid];
-    while (pending.isNotEmpty) {
-      final next = pending.removeLast();
-      for (final child in children[next] ?? const <int>[]) {
-        if (out.contains(child)) continue;
-        out.add(child);
-        pending.add(child);
-      }
-    }
-    return out;
-  } on ProcessException {
-    return const [];
   }
 }
 

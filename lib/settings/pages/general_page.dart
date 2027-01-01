@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../bash_exe/bao_bash.dart';
 import '../../bash_exe/bao_bash_view.dart';
+import '../../ide/editor_preview.dart';
 import '../../ide/explorer_compact_folders.dart';
 import '../../ide/explorer_excludes.dart';
 import '../../ide/file_encoding.dart';
@@ -22,6 +23,7 @@ import '../../kernel/claude_code/claude_path_setting.dart';
 import '../../kernel/commit_attribution.dart';
 import '../../kernel/prompt_suggestions.dart';
 import '../../chat/auto_keep_changes_setting.dart';
+import '../../chat/side_panel/session_panel_isolation_setting.dart';
 import '../../chat/composer/composer_polish.dart' show ComposerPolishSetting;
 import '../../chat/rewind_files_setting.dart';
 import '../../chat/widgets/turn_footer.dart' show LiveTurnStatsSetting;
@@ -342,6 +344,7 @@ class GeneralSettingsPage extends StatelessWidget {
         ?settings,
         TerminalCopyOnSelection.on,
         ExplorerCompactFolders.on,
+        EditorPreview.on,
         FileEncodingSettings.defaultEncoding,
         FileEncodingSettings.autoGuess,
       ]),
@@ -522,6 +525,18 @@ class GeneralSettingsPage extends StatelessWidget {
                     on ? null : LiveTurnStatsSetting.off,
                   ),
                 ),
+                SettingsSwitchRow(
+                  label: l10n.generalSettingsIsolatePanelVisibility,
+                  description:
+                      l10n.generalSettingsIsolatePanelVisibilityDescription,
+                  value: SessionPanelIsolationSetting.enabled(
+                    settings?[SessionPanelIsolationSetting.settingKey],
+                  ),
+                  onChanged: (on) => _write(
+                    SessionPanelIsolationSetting.settingKey,
+                    on ? SessionPanelIsolationSetting.on : null,
+                  ),
+                ),
               ],
             ),
             if (claudeStatus case final claudeStatus? when !kIsWeb)
@@ -601,6 +616,22 @@ class GeneralSettingsPage extends StatelessWidget {
                           );
                         } else {
                           ExplorerCompactFolders.set(on);
+                        }
+                      },
+                    ),
+                    SettingsSwitchRow(
+                      label: l10n.editorPreviewSetting,
+                      description: l10n.editorPreviewSettingDescription,
+                      value: EditorPreview.on.value,
+                      onChanged: (on) {
+                        EditorPreview.on.value = on;
+                        if (settings != null) {
+                          _write(
+                            EditorPreview.settingKey,
+                            EditorPreview.setting(on),
+                          );
+                        } else {
+                          EditorPreview.set(on);
                         }
                       },
                     ),

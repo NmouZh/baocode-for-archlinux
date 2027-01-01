@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:path/path.dart' as p;
+
 import '../../models/launch_environment.dart';
 import '../commit_attribution.dart';
 import '../extension_switches.dart';
@@ -27,6 +29,12 @@ abstract interface class ClaudeCodeTransport {
   Future<void> get exited;
 }
 
+/// Optional interface implemented by a [ClaudeCodeTransport] that knows its
+/// pre-allocated session UUID for a brand-new launch before `system/init`.
+abstract interface class ReportsPendingSessionId {
+  String? get pendingSessionId;
+}
+
 /// The message a transport ends with: the process is gone.
 abstract final class ClaudeExit {
   static const type = 'transport_exit';
@@ -49,6 +57,7 @@ class ClaudeLaunch {
   const ClaudeLaunch({
     required this.cwd,
     this.resume,
+    this.sessionId,
     this.model,
     this.permissionMode,
     this.effort,
@@ -63,8 +72,10 @@ class ClaudeLaunch {
     this.pluginId,
     this.settingsPath,
     this.promptPath,
+    this.mcpConfigPath,
     this.directories = const [],
     this.skillsDirectory,
+    this.extraSkillsDirectories = const [],
     this.folderInstructions = true,
     this.readable = const [],
     this.instructions,
@@ -119,6 +130,20 @@ class ClaudeLaunch {
   /// host: given as `--add-dir` without affecting [folderInstructions].
   final String? skillsDirectory;
 
+  /// Additional skill root directories (e.g. BaoCode's managed
+  /// `bundled-skills` root), passed as deduplicated `--add-dir` flags
+  /// alongside [skillsDirectory] without affecting [folderInstructions].
+  final List<String> extraSkillsDirectories;
+
+  List<String> get _skillAddDirs {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final dir in [?skillsDirectory, ...extraSkillsDirectories]) {
+      if (dir.isNotEmpty && seen.add(p.normalize(dir))) out.add(dir);
+    }
+    return out;
+  }
+
   /// Whether the `CLAUDE.md` of [directories] is read; not for those it
   /// only reaches into (a bot's, the user's projects).
   final bool folderInstructions;
@@ -143,6 +168,10 @@ class ClaudeLaunch {
 
   /// The session id to continue.
   final String? resume;
+
+  /// Pre-allocated session UUID for a brand-new conversation (`--session-id`),
+  /// ignored when [resume] is set.
+  final String? sessionId;
   final String? model;
 
   /// The models it may be switched to (`set_model`) without Claude Code
@@ -221,6 +250,10 @@ class ClaudeLaunch {
   /// system starts a process with.
   final String? promptPath;
 
+  /// Optional `--mcp-config` JSON file overriding local stdio MCP servers with
+  /// `HostMcpHub` loopback endpoints alongside SDK and remote HTTP servers.
+  final String? mcpConfigPath;
+
   /// What it is told as its system prompt ([ownPrompt]), or after Claude
   /// Code's own.
   String get systemPrompt => ownPrompt
@@ -237,19 +270,26 @@ class ClaudeLaunch {
   /// This launch with [systemPrompt] in the file at [path].
   ClaudeLaunch withPromptFile(String path) => copyWith(promptPath: path);
 
+  /// This launch with its `--mcp-config` JSON in the file at [path].
+  ClaudeLaunch withMcpConfigFile(String path) => copyWith(mcpConfigPath: path);
+
   /// This launch in [cwd], or with [env], or with [skillsDirectory], or its
   /// flag settings in the file at [settingsPath], or its prompt in the file at
-  /// [promptPath], or with [instructions].
+  /// [promptPath], or with [mcpConfigPath], or with [instructions].
   ClaudeLaunch copyWith({
     String? cwd,
+    String? sessionId,
     Map<String, String>? env,
     String? skillsDirectory,
+    List<String>? extraSkillsDirectories,
     String? settingsPath,
     String? promptPath,
+    String? mcpConfigPath,
     String? instructions,
   }) => ClaudeLaunch(
     cwd: cwd ?? this.cwd,
     resume: resume,
+    sessionId: sessionId ?? this.sessionId,
     model: model,
     permissionMode: permissionMode,
     effort: effort,
@@ -264,8 +304,11 @@ class ClaudeLaunch {
     pluginId: pluginId,
     settingsPath: settingsPath ?? this.settingsPath,
     promptPath: promptPath ?? this.promptPath,
+    mcpConfigPath: mcpConfigPath ?? this.mcpConfigPath,
     directories: directories,
     skillsDirectory: skillsDirectory ?? this.skillsDirectory,
+    extraSkillsDirectories:
+        extraSkillsDirectories ?? this.extraSkillsDirectories,
     folderInstructions: folderInstructions,
     readable: readable,
     instructions: instructions ?? this.instructions,
@@ -405,9 +448,15 @@ class ClaudeLaunch {
       '--autocompact',
       '${tokens > maxAutocompact ? maxAutocompact : tokens}',
     ],
-    if (resume case final id?) ...['--resume', id],
+    if (resume?.trim() case final id? when id.isNotEmpty) ...[
+      '--resume',
+      id,
+    ] else if (sessionId?.trim() case final id? when id.isNotEmpty) ...[
+      '--session-id',
+      id,
+    ],
     for (final directory in directories) ...['--add-dir', directory],
-    if (skillsDirectory case final dir?) ...['--add-dir', dir],
+    for (final dir in _skillAddDirs) ...['--add-dir', dir],
     if (!withSettings)
       ...const <String>[]
     else if (settingsPath case final path?) ...[
@@ -423,7 +472,15 @@ class ClaudeLaunch {
       tools.join(','),
       if (!userServers) '--strict-mcp-config',
     ],
-    if (sdkServers.isNotEmpty) ...[
+    if (mcpConfigPath case final path?) ...[
+      if (tools == null || userServers) '--strict-mcp-config',
+      '--mcp-config',
+      path,
+      if (sdkServers.isNotEmpty) ...[
+        '--allowedTools',
+        sdkServers.map((name) => 'mcp__$name').join(','),
+      ],
+    ] else if (sdkServers.isNotEmpty) ...[
       '--mcp-config',
       jsonEncode({
         'mcpServers': {

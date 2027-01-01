@@ -6,6 +6,8 @@ import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import '../platform/app_paths.dart';
+import '../platform/process_isolate.dart' show IsolateProcess;
+import '../platform/process_tree.dart';
 
 /// The environment Claude Code runs in, as the user's shell has it: what
 /// the CLI is found by, and where it keeps its state.
@@ -101,12 +103,21 @@ abstract final class ClaudeEnvironment {
   ) async {
     const marker = '__BAOCODE_ENV__';
     Process? process;
+    int? creationTime;
     try {
-      process = await Process.start(shell, [
-        ...flags,
-        '-c',
-        'echo $marker; env -0 2>/dev/null || env; echo $marker',
-      ], mode: ProcessStartMode.detachedWithStdio);
+      process = await IsolateProcess.start(
+        shell,
+        [
+          ...flags,
+          '-c',
+          'echo $marker; env -0 2>/dev/null || env; echo $marker',
+        ],
+        mode: ProcessStartMode.detachedWithStdio,
+        attachChildJob: false,
+      );
+      if (Platform.isWindows) {
+        creationTime = windowsProcessIdentity(process.pid)?.creationTime;
+      }
       // Nothing to read: an rc file that asks something is told so at once.
       unawaited(process.stdin.close().catchError((_) {}));
       unawaited(process.stderr.drain<void>().catchError((_) {}));
@@ -118,7 +129,13 @@ abstract final class ClaudeEnvironment {
       final environment = _parse(printed);
       return environment.containsKey('PATH') ? environment : null;
     } on Object {
-      process?.kill(ProcessSignal.sigkill);
+      if (process != null) {
+        // Never pass `process.exitCode` for `ProcessStartMode.detachedWithStdio`:
+        // it fails with UnsupportedError.
+        unawaited(
+          stopProcessTree(process.pid, creationTime: creationTime, force: true),
+        );
+      }
       return null;
     }
   }

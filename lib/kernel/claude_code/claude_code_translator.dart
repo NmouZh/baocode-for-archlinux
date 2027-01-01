@@ -131,6 +131,7 @@ class ClaudeTranslator {
     _lastReplyEventId = null;
     _streamingMessage = false;
     _retryNoticeId = null;
+    _planWrittenInTurn = false;
     _replyTexts.clear();
     _resetUsage();
     _report(_waiting());
@@ -375,6 +376,7 @@ class ClaudeTranslator {
   /// last reported.
   final OutputMeter _meter = OutputMeter();
   DateTime? _outputReported;
+  TurnOutput? _reportedOutput;
 
   /// How often what is written is reported, at most, while it streams.
   static const _outputEvery = Duration(milliseconds: 250);
@@ -489,6 +491,9 @@ class ClaudeTranslator {
   /// the plan is put to the user.
   String? _planRound;
   int _planRounds = 0;
+
+  /// Whether the turn under way wrote or edited a plan file successfully.
+  bool _planWrittenInTurn = false;
 
   /// Each round's card, by its id.
   final Map<String, PlanItem> _plans = {};
@@ -621,6 +626,7 @@ class ClaudeTranslator {
     final plan = _plans[card]!;
     if (tool.name == 'ExitPlanMode') {
       if (_planRound == card) _planRound = null;
+      _planWrittenInTurn = false;
       // Put to the user: it awaits their next message.
       if (text.contains(planPresented)) return;
       _resolvePlan(
@@ -637,6 +643,7 @@ class ClaudeTranslator {
     if (outcome != _Outcome.done) return;
     final path = _string(tool.input['file_path'])!;
     _planPath = path;
+    _planWrittenInTurn = true;
     if (!replaying) emit(PlanWritten(nextSeq(), path));
   }
 
@@ -645,6 +652,37 @@ class ClaudeTranslator {
     if (_awaitingPlan == card) _awaitingPlan = null;
     _plans[card] = plan;
     _put(card, plan);
+  }
+
+  /// Whether the turn under way wrote or edited a plan without putting it
+  /// to the user via ExitPlanMode (see [putDraftPlan]).
+  bool get hasDraftPlan => _draftPlan() != null;
+
+  /// The card of the round of planning written during this turn and still
+  /// in [PlanStatus.drafting]; null when none is.
+  String? _draftPlan() {
+    if (!_planWrittenInTurn) return null;
+    final card = _planRound;
+    if (card == null || _awaitingPlan == card) return null;
+    final plan = _plans[card];
+    if (plan == null || plan.status != PlanStatus.drafting) return null;
+    if (plan.text case final text?) {
+      return text.trim().isEmpty ? null : card;
+    }
+    return plan.path.isEmpty ? null : card;
+  }
+
+  /// Puts the draft plan of the round under way to the user: its card
+  /// goes from [PlanStatus.drafting] to [PlanStatus.awaiting], ends the
+  /// drafting round, and awaits their next message (see [awaitingPlan]).
+  void putDraftPlan() {
+    final card = _draftPlan();
+    if (card == null) return;
+    final plan = _plans[card]!;
+    if (_planRound == card) _planRound = null;
+    _planWrittenInTurn = false;
+    _resolvePlan(card, plan.copyWith(status: PlanStatus.awaiting));
+    _awaitingPlan = card;
   }
 
   /// The plan awaiting the user, started ([feedback] null) or sent back
@@ -1151,8 +1189,15 @@ class ClaudeTranslator {
     _reportOutput(now);
   }
 
-  void _reportOutput([DateTime? now]) {
+  void reportOutput(TurnOutput output) {
     if (replaying) return;
+    _reportedOutput = output;
+    _outputReported = DateTime.now();
+    emit(OutputReported(nextSeq(), output));
+  }
+
+  void _reportOutput([DateTime? now]) {
+    if (replaying || _reportedOutput != null) return;
     _outputReported = now ?? DateTime.now();
     emit(OutputReported(nextSeq(), _meter.output));
   }
@@ -1170,11 +1215,13 @@ class ClaudeTranslator {
       // Cut off before its count: as guessed.
       tokens: _messageCounted ? output : null,
       // Its text's and calls', told apart from its thoughts'.
-      written: switch (_messageThinking) {
-        final thinking? => output - thinking,
-        null when !_messageThought => output,
-        null => null,
-      },
+      written: !_messageCounted
+          ? null
+          : switch (_messageThinking) {
+              final thinking? => output - thinking,
+              null when !_messageThought => output,
+              null => null,
+            },
     );
     _messageUsage = {};
     _messageCounted = false;
@@ -1191,6 +1238,7 @@ class ClaudeTranslator {
     _turnInput = _turnOutput = 0;
     _meter.begin();
     _outputReported = null;
+    _reportedOutput = null;
   }
 
   /// What the turn's requests spent, as streamed; null when none streamed.
@@ -1200,15 +1248,22 @@ class ClaudeTranslator {
       : TurnUsage(
           inputTokens: _turnInput,
           outputTokens: _turnOutput,
-          tokensPerSecond: _meter.averageSpeed,
+          tokensPerSecond: averageSpeedFor(_turnOutput),
         );
 
   /// How fast the turn wrote, on average, as streamed: for a turn whose
   /// messages told no usage (Antigravity's), whose result alone counts it.
-  double? get averageSpeed => _meter.averageSpeed;
+  double? get averageSpeed =>
+      _reportedOutput?.tokensPerSecond ?? _meter.averageSpeed;
+
+  /// How fast the turn wrote on average, preferring [outputTokens] reported
+  /// by the interface when the meter has no timed count of its own (#1644).
+  double? averageSpeedFor(int? outputTokens) =>
+      _reportedOutput?.tokensPerSecond ?? _meter.averageSpeedFor(outputTokens);
 
   /// Fallback estimated output speed for turns that never reached timed warm-up.
-  double? get estimatedSpeed => _meter.estimatedSpeed;
+  double? get estimatedSpeed =>
+      _reportedOutput?.estimatedTokensPerSecond ?? _meter.estimatedSpeed;
 
   void _completeThought(String id, String? whole) {
     final streamed = _thoughts.remove(id)?.toString() ?? '';
@@ -1244,13 +1299,17 @@ class ClaudeTranslator {
     final at = _sentAt(message);
     final synthetic = body['model'] == '<synthetic>';
     // A subagent's: the model it runs on, as the upstream answered.
-    if (_agents[parent] case final agent? when !synthetic) {
-      if (_string(body['model']) case final answered?
-          when answered.isNotEmpty) {
-        final model = _ownModel(answered);
-        if (model != agent.item.model) {
-          agent.item = agent.item.copyWith(model: model);
-          _putAgent(parent!);
+    if (parent case final id? when !synthetic) {
+      if (_agents[id] case final agent?) {
+        if (_string(body['model']) case final answered?
+            when answered.isNotEmpty) {
+          final model = _ownModel(answered);
+          if (model != agent.item.model) {
+            agent.item = agent.item.copyWith(model: model);
+            _putAgent(id);
+            // Its task's strip row runs on the same model now.
+            _syncTaskModelOf(id);
+          }
         }
       }
     }
@@ -1777,32 +1836,65 @@ class ClaudeTranslator {
     String base(String? path) =>
         path == null ? '' : path.split(RegExp(r'[/\\]')).last;
     final name = tool.name;
-    // The app's own, shown as it says.
-    if (ClaudeSdkTools.called(name) case ClaudeSdkTool(
-      :final name,
-      :final kind?,
-      :final summary,
-      :final files,
-    )) {
-      final said = _string(input['description'])?.trim() ?? '';
-      final savedFiles = switch ((files, output)) {
-        (final files?, final output?) => files(output),
-        _ => const <String>[],
-      };
+    ToolCallItem? sdkItem(String toolName, Map<String, Object?> toolInput) {
+      if (ClaudeSdkTools.called(toolName) case ClaudeSdkTool(
+        :final name,
+        :final kind?,
+        :final summary,
+        :final files,
+      )) {
+        final said = _string(toolInput['description'])?.trim() ?? '';
+        final savedFiles = switch ((files, output)) {
+          (final files?, final output?) => files(output),
+          _ => const <String>[],
+        };
+        return ToolCallItem(
+          kind: kind,
+          tool: name,
+          callId: tool.id,
+          input: toolInput,
+          // Said by the agent, it is the line, whole.
+          label: said.isEmpty ? null : '',
+          target: said.isNotEmpty
+              ? said
+              : summary?.call(toolInput, output) ?? '',
+          status: status,
+          output: output,
+          images: images,
+          imageFiles: savedFiles.isNotEmpty ? savedFiles : imageFiles,
+        );
+      }
+      return null;
+    }
+
+    if (name == 'McpCall') {
+      final unwrapped = _unwrapMcpCall(input);
+      if (unwrapped == null) {
+        return ToolCallItem(
+          kind: ToolKind.mcp,
+          label: tense('Called MCP tool', 'Calling MCP tool'),
+          target: '',
+          status: status,
+          output: output,
+          images: images,
+          imageFiles: imageFiles,
+        );
+      }
+      if (sdkItem(unwrapped.name, unwrapped.arguments) case final item?) {
+        return item;
+      }
       return ToolCallItem(
-        kind: kind,
-        tool: name,
-        callId: tool.id,
-        input: input,
-        // Said by the agent, it is the line, whole.
-        label: said.isEmpty ? null : '',
-        target: said.isNotEmpty ? said : summary?.call(input, output) ?? '',
+        kind: ToolKind.mcp,
+        label: unwrapped.label,
+        target: _summary(unwrapped.arguments),
         status: status,
         output: output,
         images: images,
-        imageFiles: savedFiles.isNotEmpty ? savedFiles : imageFiles,
+        imageFiles: imageFiles,
       );
     }
+    // The app's own, shown as it says.
+    if (sdkItem(name, input) case final item?) return item;
     if (name.startsWith('mcp__')) {
       final parts = name.split('__');
       return ToolCallItem(
@@ -2352,6 +2444,9 @@ class ClaudeTranslator {
             background: true,
           );
           _putAgent(id);
+          // The task may have started before this answer: its strip row
+          // gets the model the CLI resolved all the same.
+          _syncTaskModelOf(id);
           return;
         }
         agent.item = agent.item.copyWith(
@@ -2925,6 +3020,9 @@ class ClaudeTranslator {
           background: workflow || message['is_backgrounded'] == true,
           stoppable: message['stoppable'] != false,
           outputFile: _string(message['output_file']) ?? _taskOutputs[taskId],
+          // A subagent's: the model it came to know it runs on, kept as
+          // the card learns it (see [_syncTaskModelOf]).
+          model: _agents[card]?.item.model,
         );
         _reportTasks();
         // Continued: at work again, in its card.
@@ -3069,6 +3167,26 @@ class ClaudeTranslator {
     agent.item = agent.item.copyWith(background: true);
     _putAgent(toolUseId!);
     if (!replaying) _syncForegroundActivity();
+  }
+
+  /// Carries the model [card] came to know it runs on to its running
+  /// task's strip row (see [_assistant]).
+  void _syncTaskModelOf(String card) {
+    if (replaying) return;
+    final model = _agents[card]?.item.model;
+    if (model == null) return;
+    var changed = false;
+    for (final task in [..._tasks.values]) {
+      if (task.kind != KernelTaskKind.agent ||
+          task.toolUseId != card ||
+          task.status != CommandStatus.running ||
+          task.model == model) {
+        continue;
+      }
+      _tasks[task.id] = task.copyWith(model: model);
+      changed = true;
+    }
+    if (changed) _reportTasks();
   }
 
   /// Whether a task sent to the background is at work still: the CLI
@@ -3615,7 +3733,12 @@ class ClaudeTranslator {
             startedAt: startedAt,
             toolUseId: workerId,
             background: true,
+            model: agent.item.model,
           );
+          tasksChanged = true;
+        } else if (agent.item.model != null && prev.model != agent.item.model) {
+          // A worker switched model while running: its row follows.
+          _tasks[workerId] = prev.copyWith(model: agent.item.model);
           tasksChanged = true;
         }
       } else if (_tasks[workerId] case final prev?
@@ -4085,6 +4208,53 @@ class ClaudeTranslator {
             },
           }),
   ];
+
+  static ({String name, String label, Map<String, Object?> arguments})?
+  _unwrapMcpCall(Map<String, Object?> input) {
+    final rawName = _string(input['name'])?.trim();
+    final rawServer = _string(input['server'])?.trim();
+    final rawTool = _string(input['tool'])?.trim();
+
+    String effectiveName;
+    String displayLabel;
+    if (rawName != null && rawName.isNotEmpty) {
+      if (rawName.startsWith('mcp__')) {
+        effectiveName = rawName;
+        final parts = rawName.split('__');
+        displayLabel = parts.length > 2
+            ? '${parts[1]} · ${parts.sublist(2).join('__')}'
+            : rawName;
+      } else if (rawServer != null && rawServer.isNotEmpty) {
+        effectiveName = 'mcp__${rawServer}__$rawName';
+        displayLabel = '$rawServer · $rawName';
+      } else {
+        effectiveName = rawName;
+        displayLabel = rawName;
+      }
+    } else if (rawServer != null &&
+        rawServer.isNotEmpty &&
+        rawTool != null &&
+        rawTool.isNotEmpty) {
+      effectiveName = 'mcp__${rawServer}__$rawTool';
+      displayLabel = '$rawServer · $rawTool';
+    } else {
+      return null;
+    }
+
+    var args = const <String, Object?>{};
+    final rawArgs = input['arguments'];
+    if (rawArgs is Map) {
+      args = _map(rawArgs);
+    } else if (rawArgs is String && rawArgs.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawArgs);
+        if (decoded is Map) args = _map(decoded);
+      } on FormatException {
+        // Leave empty when malformed JSON string.
+      }
+    }
+    return (name: effectiveName, label: displayLabel, arguments: args);
+  }
 
   static String _summary(Map<String, Object?> input) {
     for (final value in input.values) {
