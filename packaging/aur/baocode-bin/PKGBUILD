@@ -7,7 +7,7 @@
 # upstream GitHub release; the checksums are the release assets' GitHub SHA-256
 # digests. .SRCINFO is generated with `makepkg --printsrcinfo`.
 pkgname=baocode-bin
-pkgver=2.0.18
+pkgver=2.0.22
 pkgrel=1
 pkgdesc='A desktop UI for Claude Code, with a fast IDE built in'
 arch=('x86_64' 'aarch64')
@@ -19,8 +19,8 @@ conflicts=('baocode')
 options=('!strip' '!debug')
 source_x86_64=("https://github.com/baocode-dev/baocode/releases/download/v${pkgver}/BaoCode-${pkgver}-linux-amd64.tar.gz")
 source_aarch64=("https://github.com/baocode-dev/baocode/releases/download/v${pkgver}/BaoCode-${pkgver}-linux-arm64.tar.gz")
-sha256sums_x86_64=('c380c3e3d5670135471be070af87904ad3802821d9752e3bf1684fb8f3d41685')
-sha256sums_aarch64=('04b5b04f5c7606a121ec36723cc2d49097626dfe9d44c91329a7db08504df5cf')
+sha256sums_x86_64=('4c38c5d160b5cdb0669671789a003bc331b802fe5fc140127bcda6e991deb0c9')
+sha256sums_aarch64=('3953e04b7d44e1f773b964b347335f16662b8affe5b747806fb16260a20a5ad1')
 
 package() {
   # The upstream tarball holds ./baocode, ./baocode-browser-host, ./data/,

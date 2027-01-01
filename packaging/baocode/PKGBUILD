@@ -10,10 +10,10 @@
 # tool/arch/bump.dart; each assignment must start a line.
 
 pkgname=baocode
-pkgver=2.0.18.r124.gec6a4a3
+pkgver=2.0.22.r82.g54c95a0
 pkgrel=1
-_commit=ec6a4a3deef6f626f2a732f244d6908323bc95ef
-_upstream_version=2.0.18
+_commit=54c95a04aa9051f659c0183626a0e3a2feb66e37
+_upstream_version=2.0.22
 
 pkgdesc='A desktop UI for Claude Code, with a fast IDE built in'
 arch=('x86_64' 'aarch64')
@@ -44,12 +44,12 @@ noextract=(
   "BaoCode-${_upstream_version}-linux-arm64.tar.gz"
 )
 sha256sums_x86_64=(
-  'ad6666ae8d2f4c7bdd4bfb3dc26ce4c432ec8bfc5142708b64986b9a007a9538'
-  'c380c3e3d5670135471be070af87904ad3802821d9752e3bf1684fb8f3d41685'
+  '66ffae12999a83542b85a8a297b7f85cb2647fef70fca2e1c0e5f6b981d6b613'
+  '4c38c5d160b5cdb0669671789a003bc331b802fe5fc140127bcda6e991deb0c9'
 )
 sha256sums_aarch64=(
-  'ad6666ae8d2f4c7bdd4bfb3dc26ce4c432ec8bfc5142708b64986b9a007a9538'
-  '04b5b04f5c7606a121ec36723cc2d49097626dfe9d44c91329a7db08504df5cf'
+  '66ffae12999a83542b85a8a297b7f85cb2647fef70fca2e1c0e5f6b981d6b613'
+  '3953e04b7d44e1f773b964b347335f16662b8affe5b747806fb16260a20a5ad1'
 )
 
 _source_dir="baocode-for-archlinux-${_commit}"
